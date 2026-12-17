@@ -10,15 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
-// record is what Teardown needs beyond the run id: which kubeconfig the
-// run's context was merged into. It is written before anything is created,
-// so a run that failed halfway is still torn down.
+// record is what Teardown needs beyond the run id, which kubeconfig the
+// run's context was merged into, and what a sweep needs to tell whether the
+// run is still somebody's. It is written before anything is created, so a
+// run that failed halfway is still torn down.
 type record struct {
 	// MergedInto is the kubeconfig file holding the run's context, "" until
 	// it was merged.
 	MergedInto string `json:"merged_into,omitempty"`
+	// PID is the provider process that owns the run; 0 is unknown.
+	PID int `json:"pid,omitempty"`
+	// Kept is set when chaos-lab shut the provider down without tearing the
+	// run down (-keep): the cluster stands until `k3s-provider teardown`.
+	Kept bool `json:"kept,omitempty"`
 }
 
 // runIDPattern keeps a run id a safe file and docker name (chaos-lab's are
@@ -72,6 +79,30 @@ func (p *Provider) loadRecord(runID string) (*record, error) {
 		return nil, fmt.Errorf("run record %s: %w", path, err)
 	}
 	return &r, nil
+}
+
+// records returns every run record in the state dir by run id.
+func (p *Provider) records() (map[string]record, error) {
+	ents, err := os.ReadDir(filepath.Join(p.StateDir, "runs"))
+	recs := map[string]record{}
+	if errors.Is(err, os.ErrNotExist) {
+		return recs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range ents {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || checkRunID(id) != nil {
+			continue
+		}
+		r, err := p.loadRecord(id)
+		if err != nil || r == nil {
+			continue
+		}
+		recs[id] = *r
+	}
+	return recs, nil
 }
 
 // dropRecord removes the run's record and kubeconfig.

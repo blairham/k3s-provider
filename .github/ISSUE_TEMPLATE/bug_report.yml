@@ -25,7 +25,7 @@ body:
       label: Which part?
       options:
         - Provision (the k3s container, its network, the kubeconfig)
-        - Teardown or the reaper (something left behind)
+        - Teardown or the sweep (something left behind)
         - manifests and components (what the descriptor says)
         - provider options (-provider-opt)
         - the list or teardown command

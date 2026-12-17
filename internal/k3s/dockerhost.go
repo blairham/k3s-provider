@@ -11,64 +11,57 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
+
+	"github.com/moby/moby/client"
 )
 
-// The environment testcontainers reads.
+// The environment the docker CLI reads to find its daemon.
 const (
-	envDockerHost     = "DOCKER_HOST"
-	envSocketOverride = "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"
-	envDockerContext  = "DOCKER_CONTEXT"
-	envDockerConfig   = "DOCKER_CONFIG"
+	envDockerHost    = "DOCKER_HOST"
+	envDockerContext = "DOCKER_CONTEXT"
+	envDockerConfig  = "DOCKER_CONFIG"
 )
 
-// UseDockerCLIContext points testcontainers at the docker daemon the docker
-// CLI uses, and returns its host ("" when nothing was set).
-//
-// testcontainers finds the daemon from DOCKER_HOST, its own properties file
-// or /var/run/docker.sock, but not from the docker CLI's current context,
-// which is how colima, OrbStack and Rancher Desktop are usually selected. So
-// when neither DOCKER_HOST nor a testcontainers properties file says where
-// the daemon is, this sets DOCKER_HOST from the current context. On macOS
-// every one of those daemons runs in a VM where its socket is
-// /var/run/docker.sock, which is what the reaper container must mount, so
-// the socket override is set to that unless it is set already.
-func UseDockerCLIContext() (string, error) {
-	if os.Getenv(envDockerHost) != "" {
-		return "", nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	if _, serr := os.Stat(filepath.Join(home, ".testcontainers.properties")); serr == nil {
-		return "", nil
-	}
-	host, err := contextHost(dockerConfigDir(home))
-	if err != nil || host == "" {
-		return "", err
-	}
-	if serr := os.Setenv(envDockerHost, host); serr != nil {
-		return "", serr
-	}
-	if runtime.GOOS == "darwin" && strings.HasPrefix(host, "unix://") && os.Getenv(envSocketOverride) == "" {
-		if serr := os.Setenv(envSocketOverride, "/var/run/docker.sock"); serr != nil {
-			return "", serr
+// newClient connects to the docker daemon the docker CLI would use:
+// DOCKER_HOST (with DOCKER_TLS_VERIFY and DOCKER_CERT_PATH) when it is set,
+// else the endpoint of the CLI's current context (DOCKER_CONTEXT, else
+// config.json's currentContext), which is how colima, OrbStack and Rancher
+// Desktop are usually selected, else the default socket.
+func newClient() (*client.Client, error) {
+	opts := []client.Opt{client.FromEnv}
+	if os.Getenv(envDockerHost) == "" {
+		host, err := cliContextHost()
+		if err != nil {
+			return nil, fmt.Errorf("docker: %w", err)
+		}
+		if host != "" {
+			opts = append(opts, client.WithHost(host))
 		}
 	}
-	return host, nil
-}
-
-func dockerConfigDir(home string) string {
-	if d := os.Getenv(envDockerConfig); d != "" {
-		return d
+	cli, err := client.New(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
 	}
-	return filepath.Join(home, ".docker")
+	return cli, nil
 }
 
-// contextHost is the docker endpoint of the CLI's current context, or ""
-// for the default context (which is DOCKER_HOST or the default socket).
+// cliContextHost is the docker endpoint of the CLI's current context, or ""
+// for the default context.
+func cliContextHost() (string, error) {
+	dir := os.Getenv(envDockerConfig)
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".docker")
+	}
+	return contextHost(dir)
+}
+
+// contextHost is the docker endpoint of the CLI's current context in
+// configDir, or "" for the default context (which is DOCKER_HOST or the
+// default socket).
 func contextHost(configDir string) (string, error) {
 	name := os.Getenv(envDockerContext)
 	if name == "" {

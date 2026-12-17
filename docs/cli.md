@@ -26,6 +26,9 @@ Usage: k3s-provider list
   List every run whose k3s container is still on the docker host: one left
   by chaos-lab -keep, or by a run whose teardown failed. Prints the run id,
   the container and its state, one run per line. Remove one with teardown.
+
+  First it sweeps: a run whose provider process died without tearing it down
+  (and that was not kept) is torn down, and says so.
 ```
 
 ## teardown
@@ -39,6 +42,9 @@ Usage: k3s-provider teardown <run-id>...
   with its volumes, its docker network, and its context, cluster and user
   from the kubeconfig they were added to. A run that is already gone is not
   an error. List the runs still standing with list.
+
+  It also sweeps, as list does: runs whose provider died without tearing
+  them down, and that were not kept, are torn down too.
 ```
 
 ## version

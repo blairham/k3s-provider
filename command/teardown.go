@@ -30,6 +30,9 @@ Usage: k3s-provider teardown <run-id>...
   with its volumes, its docker network, and its context, cluster and user
   from the kubeconfig they were added to. A run that is already gone is not
   an error. List the runs still standing with list.
+
+  It also sweeps, as list does: runs whose provider died without tearing
+  them down, and that were not kept, are torn down too.
 `)
 }
 
@@ -49,6 +52,9 @@ func (c *TeardownCommand) Run(args []string) int {
 		return 1
 	}
 	code := 0
+	if !sweep(c.Meta) {
+		code = 1
+	}
 	for _, id := range runs {
 		if err := p.Teardown(ctx(), &chaos.TeardownRequest{RunId: id}, uiProgress{c.Meta}); err != nil {
 			c.UI.Error(fmt.Sprintf("%s: %v", id, err))
@@ -58,6 +64,25 @@ func (c *TeardownCommand) Run(args []string) int {
 		c.UI.Output(styles.accent.Render("✔") + " " + id + " torn down")
 	}
 	return code
+}
+
+// sweep tears down the runs whose provider died, and reports them; false
+// if it failed.
+func sweep(m Meta) bool {
+	p, err := provider.New(Version)
+	if err != nil {
+		m.UI.Error(err.Error())
+		return false
+	}
+	swept, err := p.Sweep(ctx(), uiProgress{m})
+	for _, id := range swept {
+		m.UI.Output(styles.accent.Render("✔") + " " + id + " swept: its provider is gone")
+	}
+	if err != nil {
+		m.UI.Error("sweep: " + err.Error())
+		return false
+	}
+	return true
 }
 
 // uiProgress prints a teardown's steps.
