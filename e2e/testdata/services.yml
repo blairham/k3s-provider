@@ -1,0 +1,20 @@
+# The kind-aws stand-ins the end-to-end test gives a run: an ElastiCache
+# replication group with TLS and an AUTH token, and a two-broker MSK cluster
+# with SASL/SCRAM. The credentials are the test's own.
+elasticache:
+  - primaryEndpoint: master.e2e.abc123.use1.cache.amazonaws.com
+    engine: valkey
+    engineVersion: "8.0"
+    transitEncryptionEnabled: true
+    authToken: e2e-e2e-e2e-e2e-e2e
+msk:
+  - clusterName: e2e
+    kafkaVersion: "3.9.x.kraft"
+    brokers:
+      - b-1.e2e.abc123.c2.kafka.us-east-1.amazonaws.com
+      - b-2.e2e.abc123.c2.kafka.us-east-1.amazonaws.com
+    clientAuthentication:
+      sasl: {scram: true}
+    scramSecrets:
+      - username: e2e
+        password: e2e-e2e-e2e

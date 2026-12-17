@@ -17,7 +17,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 | `make build` | `build/k3s-provider` |
 | `make install` | `go install` it, where chaos-lab finds it on PATH |
 | `make test` | `go test -race ./...` (no docker) |
-| `make e2e` | chaos-lab's HardKillRecovery (twice) and CPUStressStaysReady in container mode, nothing to nothing (docker, a few minutes) |
+| `make e2e` | five chaos-lab scenario runs in container mode, nothing to nothing (docker, kind-aws on PATH, about ten minutes) |
 | `make docs` | regenerate `docs/cli.md` |
 
 ## Structure
@@ -38,6 +38,10 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   kind-compose-provider's `internal/chaosmesh` (internal there, so not importable): same chart and
   version, k3s's socket, one controller replica, no upgrade path and no PodSecurity watch.
 - `internal/prometheus/`: the pinned Prometheus manifest, a copy of kind-compose-provider's.
+- `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code.
+- `internal/services/`: chaos-lab's `redis` and `kafka` endpoints from a kind-aws services config and
+  the instance installed from it. A copy of kind-compose-provider's `internal/services`.
+- `internal/run/`: runs another CLI, streaming its output.
 - `e2e/`: the end-to-end test, built only with `-tags e2e`.
 
 ## Design decisions
@@ -95,6 +99,11 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   another.** kind-compose-provider's manifest (server only, cAdvisor every 5s, in memory), applied
   before Chaos Mesh and waited for after it, so the two start together, and until it holds a
   container's CPU: ready is not scraped. The descriptor names it `monitoring/prometheus:web`.
+- **The stand-ins are kind-aws's, through its CLI.** `services=<kind-aws.yml>` runs `kind-aws services
+  install` against the run's own kubeconfig, context and namespace, after the add-ons and before the
+  manifests. On k3s kind-aws writes the AWS names to `coredns-custom`, not the Corefile. The endpoints
+  come from the instance (its `kind-aws-services` ConfigMap and `kind-aws-ca` Secret), never re-derived.
+  The config and the binary are checked before the cluster starts. Nothing is uninstalled.
 
 ## Conventions
 
@@ -113,7 +122,8 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - `ci.yml` calls `blairham/.github`'s `go-ci.yml` (Pre-commit, Build and test on Ubuntu and macOS,
   Fuzz); its checks report as `CI / <job>`.
 - `e2e.yml` runs `make e2e` on an amd64 runner for every pull request, every push to `main` and
-  weekly, with the chaos-lab version `go.mod` requires. It fails if the test skipped.
+  weekly, with the chaos-lab version `go.mod` requires and a pinned kind-aws release (bumped in the
+  workflow by hand). It fails if the test skipped.
 - `pr-title.yml` requires a Conventional Commit title: it is the changelog entry and the bump.
 - Releases are release-please's (`release-please.yml`): merging its `chore(main): release X.Y.Z`
   pull request tags and calls `release.yml`, which runs `go-release.yml`: archives, a signed
@@ -131,8 +141,8 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - The wrapper is unit-tested with `sleep` in place of k3s (stdin EOF stops it; `keep` does not),
   and each sweep rule has a case that a mutant of it fails.
 - `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery`
-  (twice) and `CPUStressStaysReady` in `-mode container` against `e2e/testdata/web.yaml` (two nginx
-  replicas), with a sandboxed
+  (twice), `CPUStressStaysReady`, `RedisRoundTrip` and `KafkaRoundTrip` in `-mode container` against
+  `e2e/testdata/web.yaml` (two nginx replicas) and, for the last two, `e2e/testdata/services.yml`, with a sandboxed
   kubeconfig, state and cache dir, and fails if a run did not PASS, if the killed pods were replaced
   rather than restarted in place (chaos-lab's evidence that the kill went through Chaos Mesh), or
   left a labeled container or network, a new dangling volume, a kubeconfig entry, a changed current

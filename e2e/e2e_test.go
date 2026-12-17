@@ -44,8 +44,9 @@ var runIDRe = regexp.MustCompile(`tearing down environment (chaos-[a-z0-9]+)`)
 // chaos-lab falls back to without it replaces them.
 var inPlace = regexp.MustCompile(`kill evidence: [1-9][0-9]* restarted in place, 0 replaced`)
 
-// TestNothingToNothing runs chaos-lab's HardKillRecovery twice and its
-// CPUStressStaysReady once in container mode, each against a k3s cluster of
+// TestNothingToNothing runs chaos-lab's HardKillRecovery twice, and its
+// CPUStressStaysReady, RedisRoundTrip and KafkaRoundTrip (the last two against
+// kind-aws's ElastiCache and MSK stand-ins) in container mode, each against a k3s cluster of
 // its own with Chaos Mesh and Prometheus in it, and checks that each run
 // passed (a skip is not a pass), killed through Chaos Mesh, and left nothing:
 // no container, network or volume, no context, no state.
@@ -53,6 +54,9 @@ func TestNothingToNothing(t *testing.T) {
 	root, provider := os.Getenv("E2E_CHAOS_LAB_ROOT"), os.Getenv("E2E_PROVIDER")
 	if root == "" || provider == "" {
 		t.Skip("E2E_CHAOS_LAB_ROOT and E2E_PROVIDER are unset; run `make e2e`")
+	}
+	if _, err := exec.LookPath("kind-aws"); err != nil {
+		t.Fatalf("the Redis and Kafka scenarios need kind-aws on PATH: %v", err)
 	}
 	dir := t.TempDir()
 	kc := filepath.Join(dir, "kubeconfig")
@@ -77,6 +81,10 @@ func TestNothingToNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	services, err := filepath.Abs(filepath.Join("testdata", "services.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := filepath.Join(dir, "chaos-lab.yaml")
 	if err := os.WriteFile(cfg, fmt.Appendf(nil, `default-mode: container
 modes:
@@ -94,9 +102,17 @@ modes:
 
 	volumesBefore := dangling(t)
 	var runs []string
-	for i, scenario := range []string{"HardKillRecovery", "HardKillRecovery", "CPUStressStaysReady"} {
-		out := chaosLab(t, root, "run", "-s", scenario, "--set", "component=web",
-			"-mode", "container", "-config", cfg, "-no-history")
+	for i, args := range [][]string{
+		{"HardKillRecovery", "--set", "component=web"},
+		{"HardKillRecovery", "--set", "component=web"},
+		{"CPUStressStaysReady", "--set", "component=web"},
+		{"RedisRoundTrip", "-mode-opt", "services=" + services},
+		{"KafkaRoundTrip", "-mode-opt", "services=" + services},
+	} {
+		scenario := args[0]
+		out := chaosLab(t, root, append([]string{
+			"run", "-mode", "container", "-config", cfg, "-no-history", "-s",
+		}, args...)...)
 		m := runIDRe.FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("run %d: no run id in the output", i+1)

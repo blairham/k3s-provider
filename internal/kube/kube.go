@@ -58,6 +58,9 @@ func New(rc *rest.Config) (*Client, error) {
 	return &Client{CS: cs, Dyn: dyn, Mapper: mapper}, nil
 }
 
+// Clientset is the typed client.
+func (c *Client) Clientset() kubernetes.Interface { return c.CS }
+
 // WaitAPI waits until the API server answers and a node is Ready.
 func (c *Client) WaitAPI(ctx context.Context, timeout time.Duration) error {
 	var last error

@@ -16,7 +16,11 @@ import (
 	"github.com/blairham/chaos-lab/pkg/chaos"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -106,6 +110,7 @@ func (f *fakeDocker) Remove(_ context.Context, runID string) ([]string, error) {
 
 type fakeKube struct {
 	chaosMeshErr error
+	cs           *fake.Clientset
 	ns           string
 	host         string
 	applied      []*unstructured.Unstructured
@@ -116,6 +121,8 @@ type fakeKube struct {
 	scraped    []string
 	prometheus []*unstructured.Unstructured
 }
+
+func (f *fakeKube) Clientset() kubernetes.Interface { return f.cs }
 
 func (f *fakeKube) WaitAPI(context.Context, time.Duration) error { return nil }
 
@@ -421,13 +428,100 @@ func TestPrometheusOptions(t *testing.T) {
 	}
 }
 
+// fakeKindAWS installs what kind-aws leaves: the instance's state.
+type fakeKindAWS struct {
+	k     *fakeKube
+	err   error
+	calls []string
+}
+
+func (f *fakeKindAWS) ServicesInstall(
+	ctx context.Context, kubeconfig, kubeContext, ns, file string, _ func(string),
+) error {
+	f.calls = append(f.calls, strings.Join([]string{filepath.Base(kubeconfig), kubeContext, ns, filepath.Base(file)}, " "))
+	if f.err != nil {
+		return f.err
+	}
+	if len(f.k.applied) > 0 {
+		return errors.New("the manifests went in before the stand-ins they connect to")
+	}
+	_, err := f.k.cs.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "kind-aws-services"},
+		Data:       map[string]string{"endpoints": "master.r.abc.use1.cache.amazonaws.com elasticache-r"},
+	}, metav1.CreateOptions{})
+	return err
+}
+
+// The services option installs the config's stand-ins into the run's own
+// context and namespace, before the manifests, and names them in the
+// descriptor beside Prometheus.
+func TestServices(t *testing.T) {
+	sandbox(t)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"aws.yml":  "elasticache: [{primaryEndpoint: master.r.abc.use1.cache.amazonaws.com}]\ns3: {buckets: [b]}\n",
+		"web.yaml": manifest,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k := &fakeKube{cs: fake.NewClientset()}
+	ka := &fakeKindAWS{k: k}
+	d := &fakeDocker{}
+	p := newProvider(t, d, k)
+	p.KindAWS = func(string) KindAWS { return ka }
+	s := &steps{}
+	req := &chaos.ProvisionRequest{
+		RunId: "chaos-s", WorkDir: dir, Options: map[string]string{"services": "aws.yml", "manifest": "web.yaml"},
+	}
+	env, err := p.Provision(t.Context(), req, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"chaos-s.kubeconfig k3s-provider-chaos-s chaos-s aws.yml"}; !reflect.DeepEqual(ka.calls, want) {
+		t.Errorf("installs %q, want %q", ka.calls, want)
+	}
+	want := map[string]string{"prometheus": "monitoring/prometheus:web", "redis": "chaos-s/elasticache-r:6379"}
+	if !reflect.DeepEqual(env.GetEndpoints(), want) {
+		t.Errorf("endpoints %v, want %v", env.GetEndpoints(), want)
+	}
+	if !strings.Contains(strings.Join(s.lines, "\n"), "no such stand-ins: s3") {
+		t.Errorf("nothing says s3 was left out: %q", s.lines)
+	}
+
+	// A failed install fails the Provision; a config that does not parse, or
+	// is missing, or a kind-aws that is not there, is refused before a
+	// cluster exists.
+	ka.err = errors.New("boom")
+	req.RunId = "chaos-t"
+	if _, err := p.Provision(t.Context(), req, s); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("a failed install: %v", err)
+	}
+	started := len(d.started)
+	req.Options["services"] = "nope.yml"
+	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a missing config: %v, want InvalidArgument", err)
+	}
+	p.KindAWS = nil
+	req.Options["services"], req.Options["kind-aws"] = "aws.yml", filepath.Join(dir, "no-kind-aws")
+	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a missing kind-aws: %v, want InvalidArgument", err)
+	}
+	if len(d.started) != started {
+		t.Error("a refused run started a cluster")
+	}
+}
+
 func TestInfo(t *testing.T) {
 	p := &Provider{Version: "v"}
 	i, err := p.Info(context.Background())
 	if err != nil || i.GetName() != "k3s" || !i.GetCanProvision() || i.GetCanAttach() {
 		t.Fatalf("info %v, %v", i, err)
 	}
-	if !reflect.DeepEqual(i.GetCapabilityNames(), []string{chaos.CapChaosMesh, chaos.CapContainerUsage}) {
+	if !reflect.DeepEqual(i.GetCapabilityNames(), []string{
+		chaos.CapChaosMesh, chaos.CapContainerUsage, chaos.CapRedis, chaos.CapKafkaAdmin,
+	}) {
 		t.Errorf("capabilities %v", i.GetCapabilityNames())
 	}
 	if _, err := p.Attach(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "not supported") {
