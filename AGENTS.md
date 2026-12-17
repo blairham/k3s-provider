@@ -6,8 +6,9 @@ Guidance for AI coding agents working in this repo. `CLAUDE.md` imports it.
 
 chaos-lab's provider for its `container` run mode: Kubernetes in one container. chaos-lab starts the
 binary through HashiCorp go-plugin (gRPC) and calls Info, Provision and Teardown; for each run the
-provider starts k3s in docker through testcontainers-go, applies the manifests its options name,
-and answers with an `EnvironmentDescriptor`. Module `github.com/blairham/k3s-provider`, Go 1.27.
+provider starts k3s in docker through the Docker client (`github.com/moby/moby/client`), applies
+the manifests its options name, and answers with an `EnvironmentDescriptor`. Module
+`github.com/blairham/k3s-provider`, Go 1.27.
 
 ## Quick reference
 
@@ -25,9 +26,10 @@ and answers with an `EnvironmentDescriptor`. Module `github.com/blairham/k3s-pro
 - `command/`: Nomad-style CLI (hashicorp/cli + go-flags + lipgloss): `list`, `teardown`, `version`,
   and `Main`, which serves the plugin when chaos-lab's handshake cookie is set and runs the CLI
   otherwise.
-- `internal/provider/`: the contract's calls, options, and per-run records.
-- `internal/k3s/`: the docker side: the run's network and k3s container (testcontainers-go), their
-  removal by label, and finding the daemon from the docker CLI's current context.
+- `internal/provider/`: the contract's calls, options, per-run records, and the process's lifecycle
+  (`lifecycle.go`: runs it holds, Shutdown for `-keep`, Abandon when chaos-lab dies, Sweep).
+- `internal/k3s/`: the docker side: the run's network and attached k3s container, their removal by
+  label, listing for the sweep, and finding the daemon from the docker CLI's current context.
 - `internal/kubeconfig/`: the run's own kubeconfig, and adding and removing its context in the
   user's.
 - `internal/kube/`: inside the cluster: wait for the API and a Ready node, the run's namespace,
@@ -44,15 +46,31 @@ and answers with an `EnvironmentDescriptor`. Module `github.com/blairham/k3s-pro
   k3s container can come back with a new IP, and the server then exits after `NodeIPs changed`.
   Each run gets a bridge network on a free `/24` of `10.213.0.0/16` (the first tried is picked from
   the run id) with the container at `.2`, and the API server on a free port of `127.0.0.1`.
-- **testcontainers' reaper is on by default.** Everything carries the testcontainers session label,
-  so a provider that dies without a Teardown still leaves nothing in docker (shown by SIGKILLing
-  chaos-lab and the provider mid-run). The reaper cannot edit the kubeconfig; `k3s-provider list`
-  and `teardown <run id>` clean up after such a crash. chaos-lab `-keep` needs
-  `-provider-opt reaper=false`, or the reaper removes the kept cluster when the provider exits.
-- **The docker daemon is the docker CLI's.** testcontainers reads `DOCKER_HOST` and its own
-  properties file but not the CLI's current context (colima, OrbStack, Rancher Desktop). When
-  neither is set, the provider sets `DOCKER_HOST` from the current context, and on macOS the reaper's
-  socket override to `/var/run/docker.sock`, the socket inside those daemons' VMs.
+- **The container dies with the provider; no reaper.** The k3s container is created with
+  `OpenStdin`, `StdinOnce` and `AutoRemove`; its entrypoint is a `/bin/sh` wrapper (busybox, in the
+  image) that keeps k3s as the shell's pid and, from a background subshell holding stdin, sends it
+  SIGTERM at end of file. The provider attaches to stdin *before* starting the container and holds
+  the hijacked connection, so when the provider exits for any reason, SIGKILL included, the OS
+  closes it, the daemon closes the container's stdin, k3s stops (about 2.4s through colima) and
+  docker removes the container. Teardown force-removes first and closes the connection after.
+- **The provider dies with chaos-lab.** `command.Main` polls the parent pid; when it changes
+  (re-parented to init/launchd), `Provider.Abandon` cancels any Provision in flight and tears every
+  held run down, as chaos-lab would have, then exits.
+- **`-keep` needs no option.** chaos-lab arms Teardown before every Provision unless `-keep`, so
+  a run still held when go-plugin's `Serve` returns (chaos-lab shut the provider down) is a kept
+  run: `Provider.Shutdown` writes `keep` to the wrapper, which stops watching stdin, and marks the
+  record `kept`. `k3s-provider teardown <run id>` removes it.
+- **The sweep.** Every Provision, `list` and `teardown` tear down runs nobody owns: no running
+  container, not kept, and every owning pid (the record's, and the `...k3s-provider.pid` label,
+  with `...k3s-provider.host` this host) dead. Unknown owners (pid 0, another host with no record
+  here) and running containers are never touched.
+- **The docker daemon is the docker CLI's.** `DOCKER_HOST` (with `DOCKER_TLS_VERIFY` and
+  `DOCKER_CERT_PATH`) when set, else the endpoint of the CLI's current context (`DOCKER_CONTEXT`,
+  else `config.json`'s `currentContext`), else the default socket. Nothing is written to the
+  environment.
+- **Readiness is the cluster's, not a log line.** Start waits for k3s's kubeconfig to exist and
+  parse (failing at once if the container stops); Provision then waits for the API and a Ready
+  node.
 - **The user's kubeconfig gets the context; the current context never changes.** Merged through
   client-go's `ModifyConfig` (kubectl's lock, per-entry writes), so concurrent edits by other tools
   survive. A name that already exists is refused. Teardown removes the three entries from the file
@@ -96,6 +114,8 @@ and answers with an `EnvironmentDescriptor`. Module `github.com/blairham/k3s-pro
 - Unit tests fake docker (a `Docker` interface) and the cluster (a `Kube` interface, and client-go's
   fake clientset), and point `KUBECONFIG`, `HOME` and `XDG_STATE_HOME` at `t.TempDir()`. They need
   no docker.
+- The wrapper is unit-tested with `sleep` in place of k3s (stdin EOF stops it; `keep` does not),
+  and each sweep rule has a case that a mutant of it fails.
 - `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery` in `-mode
   container` against `e2e/testdata/web.yaml` (two nginx replicas) twice, with a sandboxed
   kubeconfig and state dir, and fails if a run did not PASS or left a labeled container or network,

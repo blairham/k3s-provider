@@ -8,9 +8,11 @@
   `--privileged` to run Kubernetes inside docker. The container, its docker network and its
   anonymous volumes carry the run id as a label, and Teardown removes exactly those. Its API server
   listens on `127.0.0.1` only.
-- **It starts testcontainers' reaper (Ryuk)**, a container with the docker socket mounted, which
-  removes the run's container and network if the provider dies without tearing down. The reaper
-  exits by itself once nothing it watches is left. `-provider-opt reaper=false` turns it off.
+- **No container but k3s, and nothing else holds the docker socket.** k3s's entrypoint is a
+  `/bin/sh` wrapper (the image's busybox) that stops k3s when its stdin closes; the provider holds
+  that stdin open for the run, so the cluster stops when the provider exits. Containers and
+  networks are labeled with the owning provider's pid and host name, which is how a later run
+  (or `list`, `teardown`) decides that a run is abandoned and removes it.
 - **It adds one context to your kubeconfig and removes it again.** The run's cluster, user and
   context, all named `k3s-provider-<run id>`, go into the kubeconfig `$KUBECONFIG` (else
   `~/.kube/config`) names, under kubectl's lock; the current context is never changed, and a name

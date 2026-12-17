@@ -1,9 +1,8 @@
 # k3s-provider
 
 A [chaos-lab](https://github.com/blairham/chaos-lab) provider for its `container` run mode:
-Kubernetes in one container. Every run gets its own [k3s](https://k3s.io) cluster in docker,
-started through [testcontainers-go](https://golang.testcontainers.org), and nothing is left
-afterwards.
+Kubernetes in one container. Every run gets its own [k3s](https://k3s.io) cluster in docker, and
+nothing is left afterwards, even when chaos-lab or the provider is killed.
 
 ```sh
 chaos-lab run -s HardKillRecovery --set component=web -provider k3s \
@@ -37,9 +36,20 @@ For each run it:
 4. hands chaos-lab the context, the namespace and each component's pod selector;
 5. after the run, removes the container with its volumes, the network and the context.
 
-If the provider dies without tearing down, testcontainers' reaper removes the container and the
-network. The kubeconfig entry and the provider's run record then stay; `k3s-provider list` shows
-such runs and `k3s-provider teardown <run id>` removes them.
+A cluster does not outlive its run unless you ask:
+
+- **The provider is killed** (even `kill -9`): the cluster stops within seconds and docker removes
+  its container. k3s runs under a small wrapper that stops it when its stdin closes, and the
+  provider holds that stdin for the run's lifetime, so the operating system closes it when the
+  provider exits. The run's network, kubeconfig entry and record are swept by the next run, or by
+  `k3s-provider list` or `teardown`.
+- **chaos-lab is killed**: the provider sees its parent go and tears the run down as chaos-lab
+  would have, then exits.
+- **`chaos-lab -keep`**: the cluster stays up after chaos-lab exits. `k3s-provider list` shows it
+  and `k3s-provider teardown <run id>` removes it.
+
+A sweep removes only runs whose provider process is dead and whose container is gone, and never a
+kept run.
 
 ## Options (`-provider-opt key=value`)
 
@@ -51,7 +61,6 @@ such runs and `k3s-provider teardown <run id>` removes them.
 | `http-port.<name>`, `ready-path.<name>` | what chaos-lab's HTTP primitives use |
 | `container.<name>` | the container for logs and exec |
 | `image` | another k3s image (default: the pinned `rancher/k3s`) |
-| `reaper` | `false` to turn testcontainers' reaper off; needed with chaos-lab `-keep` |
 
 Unknown keys, and per-component keys for a component without `component.<name>`, are errors.
 

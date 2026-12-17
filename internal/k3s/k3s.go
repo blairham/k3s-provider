@@ -1,20 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Blair Hamilton
 // SPDX-License-Identifier: Apache-2.0
 
-// Package k3s runs one k3s server in one docker container, through
-// testcontainers-go, and removes it again.
+// Package k3s runs one k3s server in one docker container and removes it
+// again.
 //
 // Each run gets a docker network of its own with a fixed subnet, and the
 // container a fixed IP on it and a fixed host port for the API server. On the
 // default bridge a restarted container can come back with another IP, and the
 // k3s server then exits right after logging "NodeIPs changed".
 //
-// Everything carries the run's label, so Remove finds it from the run id
-// alone, and testcontainers' session label, so its reaper (Ryuk) removes it
-// when the process that started it dies without tearing down.
+// The container dies with the process that started it. Its entrypoint is a
+// shell wrapper that stops k3s when its stdin reaches end of file; Start
+// attaches to that stdin before the container starts and holds the
+// connection, and the container is created with StdinOnce, so the daemon
+// closes the container's stdin when that connection goes away. The operating
+// system closes it when the provider exits, SIGKILL included, and AutoRemove
+// then removes the stopped container. Everything carries the run's label, so
+// Remove finds it from the run id alone, and the owning process's pid and host
+// name, so a later sweep can tell whose run is gone.
 package k3s
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +29,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,9 +38,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
-	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
-	"github.com/testcontainers/testcontainers-go/wait"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 // Image is the pinned k3s server image. Renovate moves it.
@@ -44,12 +50,38 @@ const (
 	LabelRun = "io.github.blairham.k3s-provider.run"
 	// LabelManaged marks the provider's own objects, for List.
 	LabelManaged = "io.github.blairham.k3s-provider"
+	// LabelPID holds the pid of the provider that created the object.
+	LabelPID = "io.github.blairham.k3s-provider.pid"
+	// LabelHost holds the host name of the machine that provider ran on: a
+	// pid means nothing on another machine.
+	LabelHost = "io.github.blairham.k3s-provider.host"
 )
+
+// KeepLine is the line that, written to the wrapper's stdin, tells it to
+// stop watching stdin, so the cluster outlives the connection (chaos-lab
+// -keep).
+const KeepLine = "keep"
+
+// wrapper is the container's entrypoint for the server binary bin, run as
+// `sh -c <wrapper> k3s-provider <k3s args>`. k3s keeps the shell's pid (1, as
+// in the image); a background subshell holds the container's stdin and, when
+// it reaches end of file, sends k3s ($$, the pid it was exec'd into)
+// SIGTERM, on which k3s exits and the container stops. A KeepLine line ends
+// the watch instead. k3s itself reads /dev/null, so it never holds the
+// stdin. A background list's stdin would be /dev/null, so the subshell gets
+// the real stdin through fd 3.
+func wrapper(bin string) string {
+	return `exec 3<&0
+( while IFS= read -r line; do [ "$line" = ` + KeepLine + ` ] && exit 0; done; kill -TERM $$ ) <&3 &
+exec ` + bin + ` "$@" </dev/null 3<&-`
+}
 
 const (
 	apiPort        = "6443/tcp"
 	kubeconfigPath = "/etc/rancher/k3s/k3s.yaml"
 	startTimeout   = 5 * time.Minute
+	poll           = 500 * time.Millisecond
+	removeTimeout  = time.Minute
 	// The fixed subnets are /24s of 10.213.0.0/16, starting at one the run id
 	// picks, so concurrent runs rarely try the same one first.
 	subnetTries = 256
@@ -60,6 +92,9 @@ func Name(runID string) string { return "k3s-provider-" + runID }
 
 // Cluster is a started k3s server.
 type Cluster struct {
+	// Stdin is the attached stdin of the container's wrapper: closing it
+	// stops k3s. Nil in tests.
+	Stdin      io.WriteCloser
 	IP         netip.Addr
 	Name       string
 	Kubeconfig []byte
@@ -69,24 +104,67 @@ type Cluster struct {
 // Server is the API server's address from the host.
 func (c *Cluster) Server() string { return "https://127.0.0.1:" + strconv.Itoa(c.HostPort) }
 
-// Start creates the run's network and starts k3s on it, and returns once the
-// server says its node controller is in sync. On an error, what it created
-// is left for Remove: Teardown always follows a Provision.
+// Release closes the attached stdin, which stops k3s. It is safe to call
+// more than once, and on a nil Cluster.
+func (c *Cluster) Release() {
+	if c == nil || c.Stdin == nil {
+		return
+	}
+	_ = c.Stdin.Close() //nolint:errcheck // closing is the signal; a second close fails harmlessly
+}
+
+// Keep tells the wrapper to stop watching stdin and then closes it, so the
+// cluster outlives this process.
+func (c *Cluster) Keep() error {
+	if c == nil || c.Stdin == nil {
+		return nil
+	}
+	_, err := io.WriteString(c.Stdin, KeepLine+"\n")
+	c.Release()
+	return err
+}
+
+// hijacked adapts an attach connection to io.WriteCloser.
+type hijacked struct{ r client.HijackedResponse }
+
+func (h *hijacked) Write(p []byte) (int, error) { return h.r.Conn.Write(p) }
+
+func (h *hijacked) Close() error {
+	h.r.Close()
+	return nil
+}
+
+// Labels are the labels on everything run runID creates from this process.
+func Labels(runID string) map[string]string {
+	host, _ := os.Hostname() //nolint:errcheck // "" only means a sweep elsewhere leaves it alone
+	return map[string]string{
+		LabelRun:     runID,
+		LabelManaged: "true",
+		LabelPID:     strconv.Itoa(os.Getpid()),
+		LabelHost:    host,
+	}
+}
+
+// Start creates the run's network and starts k3s on it, attached so that it
+// stops when this process exits, and returns once k3s has written its
+// kubeconfig. Waiting for the API and a Ready node is the caller's. On an
+// error, what it created is left for Remove: Teardown always follows a
+// Provision.
 func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluster, error) {
 	if image == "" {
 		image = Image
 	}
-	cli, err := dockerClient(ctx)
+	cli, err := newClient()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = cli.Close() }() //nolint:errcheck // a docker client's Close fails only on an idle connection
 
+	if ierr := ensureImage(ctx, cli, image, logf); ierr != nil {
+		return nil, ierr
+	}
 	name := Name(runID)
-	labels := testcontainers.GenericLabels()
-	labels[LabelRun] = runID
-	labels[LabelManaged] = "true"
-
+	labels := Labels(runID)
 	subnet, err := createNetwork(ctx, cli, name, runID, labels)
 	if err != nil {
 		return nil, err
@@ -98,72 +176,138 @@ func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluste
 	}
 	logf(fmt.Sprintf("starting %s on network %s (%s), API on 127.0.0.1:%d", image, name, ip, port))
 
-	ctr, err := testcontainers.Run(ctx, image,
-		testcontainers.WithName(name),
-		testcontainers.WithLabels(map[string]string{LabelRun: runID, LabelManaged: "true"}),
-		testcontainers.WithCmd(
-			"server",
-			"--disable=traefik",
-			"--disable=metrics-server",
-			"--tls-san=127.0.0.1",
-			"--tls-san=localhost",
-		),
-		testcontainers.WithEnv(map[string]string{"K3S_KUBECONFIG_MODE": "600"}),
-		testcontainers.WithTmpfs(map[string]string{"/run": "", "/var/run": ""}),
-		testcontainers.WithExposedPorts(apiPort),
-		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			hc.Privileged = true
-			hc.PortBindings = network.PortMap{
-				network.MustParsePort(apiPort): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(port)}},
-			}
-		}),
-		testcontainers.CustomizeRequestOption(func(req *testcontainers.GenericContainerRequest) error {
-			req.Networks = []string{name}
-			return nil
-		}),
-		testcontainers.WithEndpointSettingsModifier(func(s map[string]*network.EndpointSettings) {
-			if es := s[name]; es != nil {
-				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
-			}
-		}),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog(".*Node controller sync successful.*").AsRegexp().WithStartupTimeout(startTimeout),
-		),
-	)
+	created, err := cli.ContainerCreate(ctx, createOptions(name, image, ip, port, labels))
 	if err != nil {
+		return nil, fmt.Errorf("create k3s container: %w", err)
+	}
+	// Attach before start, so there is no moment when k3s runs with nobody
+	// holding its stdin.
+	att, err := cli.ContainerAttach(ctx, created.ID, client.ContainerAttachOptions{Stream: true, Stdin: true})
+	if err != nil {
+		return nil, fmt.Errorf("attach to k3s's stdin: %w", err)
+	}
+	c := &Cluster{Stdin: &hijacked{r: att.HijackedResponse}, Name: name, IP: ip, HostPort: port}
+	if _, err = cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		c.Release()
 		return nil, fmt.Errorf("start k3s: %w", err)
 	}
-	rc, err := ctr.CopyFileFromContainer(ctx, kubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("read k3s's kubeconfig: %w", err)
+	if c.Kubeconfig, err = waitKubeconfig(ctx, cli, created.ID); err != nil {
+		c.Release()
+		return nil, err
 	}
-	defer func() { _ = rc.Close() }() //nolint:errcheck // read in full; the read error is the one to report
-	kc, err := io.ReadAll(rc)
-	if err != nil {
-		return nil, fmt.Errorf("read k3s's kubeconfig: %w", err)
-	}
-	return &Cluster{Name: name, IP: ip, HostPort: port, Kubeconfig: kc}, nil
+	return c, nil
 }
 
-// dockerClient connects to the docker daemon the docker CLI uses.
-func dockerClient(ctx context.Context) (*testcontainers.DockerClient, error) {
-	// testcontainers prints a banner and every step to stderr; the provider
-	// reports its own steps and returns errors instead.
-	tclog.SetDefault(tclog.NewNoopLogger())
-	if _, err := UseDockerCLIContext(); err != nil {
-		return nil, fmt.Errorf("docker: %w", err)
+// createOptions is the run's k3s container.
+func createOptions(
+	name, image string,
+	ip netip.Addr,
+	port int,
+	labels map[string]string,
+) client.ContainerCreateOptions {
+	p := network.MustParsePort(apiPort)
+	return client.ContainerCreateOptions{
+		Name: name,
+		Config: &container.Config{
+			Image:      image,
+			Entrypoint: []string{"/bin/sh", "-c", wrapper("/bin/k3s"), "k3s-provider"},
+			Cmd: []string{
+				"server",
+				"--disable=traefik",
+				"--disable=metrics-server",
+				"--tls-san=127.0.0.1",
+				"--tls-san=localhost",
+			},
+			Env:          []string{"K3S_KUBECONFIG_MODE=600"},
+			Labels:       labels,
+			ExposedPorts: network.PortSet{p: struct{}{}},
+			AttachStdin:  true,
+			OpenStdin:    true,
+			StdinOnce:    true,
+		},
+		HostConfig: &container.HostConfig{
+			Privileged: true,
+			AutoRemove: true,
+			Tmpfs:      map[string]string{"/run": "", "/var/run": ""},
+			PortBindings: network.PortMap{
+				p: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(port)}},
+			},
+		},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			name: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: ip}},
+		}},
 	}
-	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+}
+
+// ensureImage pulls image unless the daemon has it.
+func ensureImage(ctx context.Context, cli *client.Client, image string, logf func(string)) error {
+	if _, err := cli.ImageInspect(ctx, image); err == nil {
+		return nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("inspect image %s: %w", image, err)
+	}
+	logf("pulling " + image)
+	resp, err := cli.ImagePull(ctx, image, client.ImagePullOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("docker: %w", err)
+		return fmt.Errorf("pull %s: %w", image, err)
 	}
-	return cli, nil
+	if err := resp.Wait(ctx); err != nil {
+		return fmt.Errorf("pull %s: %w", image, err)
+	}
+	return nil
+}
+
+// waitKubeconfig waits until k3s has written a kubeconfig that parses, and
+// returns it. A container that stops first is an error.
+func waitKubeconfig(ctx context.Context, cli *client.Client, id string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	var last error
+	for {
+		ins, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("k3s container: %w", err)
+		}
+		if st := ins.Container.State; st == nil || !st.Running {
+			return nil, errors.New("k3s exited before it wrote its kubeconfig")
+		}
+		kc, err := readFile(ctx, cli, id, kubeconfigPath)
+		if err == nil {
+			if _, perr := clientcmd.Load(kc); perr == nil && len(kc) > 0 {
+				return kc, nil
+			} else if perr != nil {
+				err = perr
+			}
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("k3s wrote no kubeconfig in %s: %w", startTimeout, errors.Join(ctx.Err(), last))
+		case <-t.C:
+		}
+	}
+}
+
+// readFile reads one regular file out of a container.
+func readFile(ctx context.Context, cli *client.Client, id, path string) ([]byte, error) {
+	res, err := cli.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: path})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Content.Close() }() //nolint:errcheck // read in full; the read error is the one to report
+	tr := tar.NewReader(res.Content)
+	if _, err := tr.Next(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return io.ReadAll(tr)
 }
 
 // createNetwork creates the run's bridge network on the first free /24 and
 // returns its subnet.
 func createNetwork(
-	ctx context.Context, cli *testcontainers.DockerClient, name, runID string, labels map[string]string,
+	ctx context.Context, cli *client.Client, name, runID string, labels map[string]string,
 ) (netip.Prefix, error) {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(runID))
@@ -208,13 +352,16 @@ func freePort(ctx context.Context) (int, error) {
 
 // Remove deletes every container (with its anonymous volumes) and network
 // carrying runID's label, and returns their names. Nothing found is not an
-// error, so it is idempotent.
+// error, so it is idempotent. A container already being removed (AutoRemove
+// after k3s stopped) is waited for, so its network can go too.
 func Remove(ctx context.Context, runID string) ([]string, error) {
-	cli, err := dockerClient(ctx)
+	cli, err := newClient()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = cli.Close() }() //nolint:errcheck // a docker client's Close fails only on an idle connection
+	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
+	defer cancel()
 	f := client.Filters{}.Add("label", LabelRun+"="+runID)
 
 	var removed []string
@@ -225,11 +372,14 @@ func Remove(ctx context.Context, runID string) ([]string, error) {
 	}
 	for _, c := range ctrs.Items {
 		_, rerr := cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-		if rerr != nil && !cerrdefs.IsNotFound(rerr) {
+		if rerr != nil && !cerrdefs.IsNotFound(rerr) && !cerrdefs.IsConflict(rerr) {
 			errs = append(errs, fmt.Errorf("remove container %s: %w", containerName(c), rerr))
 			continue
 		}
 		removed = append(removed, "container "+containerName(c))
+	}
+	if werr := waitGone(ctx, cli, f); werr != nil {
+		errs = append(errs, werr)
 	}
 	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{Filters: f})
 	if err != nil {
@@ -245,6 +395,68 @@ func Remove(ctx context.Context, runID string) ([]string, error) {
 	return removed, errors.Join(errs...)
 }
 
+// waitGone waits until no container matches f.
+func waitGone(ctx context.Context, cli *client.Client, f client.Filters) error {
+	for {
+		ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+		if err != nil {
+			return fmt.Errorf("list containers: %w", err)
+		}
+		if len(ctrs.Items) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("container %s still there: %w", containerName(ctrs.Items[0]), ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// Object is a container or network of the provider's, with the labels a
+// sweep reads.
+type Object struct {
+	Kind, Name, RunID, Host, State string
+	PID                            int
+	// Running is true for a running container.
+	Running bool
+}
+
+// Objects lists every container and network the provider created on the
+// docker host.
+func Objects(ctx context.Context) ([]Object, error) {
+	cli, err := newClient()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cli.Close() }() //nolint:errcheck // a docker client's Close fails only on an idle connection
+	f := client.Filters{}.Add("label", LabelManaged+"=true")
+	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	var objs []Object
+	for _, c := range ctrs.Items {
+		o := object("container", containerName(c), c.Labels)
+		o.State = string(c.State)
+		o.Running = c.State == container.StateRunning
+		objs = append(objs, o)
+	}
+	nets, err := cli.NetworkList(ctx, client.NetworkListOptions{Filters: f})
+	if err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+	for _, n := range nets.Items {
+		objs = append(objs, object("network", n.Name, n.Labels))
+	}
+	return objs, nil
+}
+
+func object(kind, name string, labels map[string]string) Object {
+	pid, _ := strconv.Atoi(labels[LabelPID]) //nolint:errcheck // no pid is 0: owner unknown
+	return Object{Kind: kind, Name: name, RunID: labels[LabelRun], Host: labels[LabelHost], PID: pid}
+}
+
 // Run is one run's container, as List reports it.
 type Run struct {
 	ID, Container, State string
@@ -252,21 +464,15 @@ type Run struct {
 
 // List reports every run whose container is still on the docker host.
 func List(ctx context.Context) ([]Run, error) {
-	cli, err := dockerClient(ctx)
+	objs, err := Objects(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = cli.Close() }() //nolint:errcheck // a docker client's Close fails only on an idle connection
-	ctrs, err := cli.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: client.Filters{}.Add("label", LabelManaged+"=true"),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
-	}
-	runs := make([]Run, 0, len(ctrs.Items))
-	for _, c := range ctrs.Items {
-		runs = append(runs, Run{ID: c.Labels[LabelRun], Container: containerName(c), State: string(c.State)})
+	var runs []Run
+	for _, o := range objs {
+		if o.Kind == "container" {
+			runs = append(runs, Run{ID: o.RunID, Container: o.Name, State: o.State})
+		}
 	}
 	return runs, nil
 }

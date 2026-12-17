@@ -26,6 +26,9 @@ Usage: k3s-provider list
   List every run whose k3s container is still on the docker host: one left
   by chaos-lab -keep, or by a run whose teardown failed. Prints the run id,
   the container and its state, one run per line. Remove one with teardown.
+
+  First it sweeps: a run whose provider process died without tearing it down
+  (and that was not kept) is torn down, and says so.
 `)
 }
 
@@ -37,6 +40,9 @@ func (c *ListCommand) Run(args []string) int {
 	}
 	if len(rest) > 0 {
 		c.UI.Error(fmt.Sprintf("list takes no arguments, got %v", rest))
+		return 1
+	}
+	if !sweep(c.Meta) {
 		return 1
 	}
 	runs, err := k3s.List(ctx())

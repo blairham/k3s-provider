@@ -67,6 +67,19 @@ type fakeDocker struct {
 	startErr error
 	started  []string
 	removed  []string
+	objects  []k3s.Object
+	stdin    map[string]*stdinRec
+}
+
+// stdinRec stands in for the attachment to a run's wrapper.
+type stdinRec struct {
+	strings.Builder
+	closed int
+}
+
+func (r *stdinRec) Close() error {
+	r.closed++
+	return nil
 }
 
 func (f *fakeDocker) Start(_ context.Context, runID, _ string, _ func(string)) (*k3s.Cluster, error) {
@@ -74,8 +87,16 @@ func (f *fakeDocker) Start(_ context.Context, runID, _ string, _ func(string)) (
 	if f.startErr != nil {
 		return nil, f.startErr
 	}
-	return &k3s.Cluster{Name: k3s.Name(runID), HostPort: 41234, Kubeconfig: []byte(k3sKubeconfig)}, nil
+	if f.stdin == nil {
+		f.stdin = map[string]*stdinRec{}
+	}
+	f.stdin[runID] = &stdinRec{}
+	return &k3s.Cluster{
+		Name: k3s.Name(runID), HostPort: 41234, Kubeconfig: []byte(k3sKubeconfig), Stdin: f.stdin[runID],
+	}, nil
 }
+
+func (f *fakeDocker) Objects(context.Context) ([]k3s.Object, error) { return f.objects, nil }
 
 func (f *fakeDocker) Remove(_ context.Context, runID string) ([]string, error) {
 	f.removed = append(f.removed, runID)
@@ -296,20 +317,6 @@ func TestProvisionRefusesBeforeStartingAnything(t *testing.T) {
 		if len(d.started) != 0 {
 			t.Errorf("%s: started a cluster", name)
 		}
-	}
-}
-
-func TestReaperOffIsForwardedToTestcontainers(t *testing.T) {
-	sandbox(t)
-	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "")
-	p := newProvider(t, &fakeDocker{}, &fakeKube{})
-	if _, err := p.Provision(context.Background(), &chaos.ProvisionRequest{
-		RunId: "chaos-k", Options: map[string]string{"reaper": "false"},
-	}, &steps{}); err != nil {
-		t.Fatal(err)
-	}
-	if v := os.Getenv("TESTCONTAINERS_RYUK_DISABLED"); v != "true" {
-		t.Errorf("TESTCONTAINERS_RYUK_DISABLED = %q", v)
 	}
 }
 

@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package provider is chaos-lab's k3s provider, behind its container run
-// mode: Provision starts Kubernetes in one container (k3s, through
-// testcontainers-go) for the run, applies the manifests the options name
-// into a namespace named after the run, and describes it; Teardown removes
-// the container, its network and volumes, and the run's kube context.
+// mode: Provision starts Kubernetes in one container (k3s) for the run,
+// applies the manifests the options name into a namespace named after the
+// run, and describes it; Teardown removes the container, its network and
+// volumes, and the run's kube context.
+//
+// A run does not outlive its provider unless chaos-lab asked for that: the
+// container stops when this process exits (see package k3s), the process
+// tears its runs down when chaos-lab goes away (WatchParent, Abandon), and a
+// run whose provider died anyway is swept by the next Provision, list or
+// teardown (Sweep). When chaos-lab shuts the provider down without tearing a
+// run down, which it does only for -keep, the run is kept (Shutdown).
 package provider
 
 import (
@@ -42,6 +49,7 @@ const (
 type Docker interface {
 	Start(ctx context.Context, runID, image string, logf func(string)) (*k3s.Cluster, error)
 	Remove(ctx context.Context, runID string) ([]string, error)
+	Objects(ctx context.Context) ([]k3s.Object, error)
 }
 
 // Kube is what Provision does inside the cluster; *kube.Client satisfies it.
@@ -62,6 +70,10 @@ func (realDocker) Remove(ctx context.Context, runID string) ([]string, error) {
 	return k3s.Remove(ctx, runID)
 }
 
+func (realDocker) Objects(ctx context.Context) ([]k3s.Object, error) {
+	return k3s.Objects(ctx)
+}
+
 // Provider implements chaos-lab's provider.Provider.
 type Provider struct {
 	// Docker runs the containers; nil uses the docker host.
@@ -71,6 +83,8 @@ type Provider struct {
 	// StateDir holds each run's record and kubeconfig.
 	StateDir string
 	Version  string
+
+	life lifecycle
 }
 
 var _ sdk.Provider = (*Provider)(nil)
@@ -138,16 +152,15 @@ func (p *Provider) Provision(
 	if err != nil {
 		return nil, err
 	}
-	// Before anything exists, so a failure from here on is torn down.
-	if err = p.saveRecord(runID, record{}); err != nil {
-		return nil, fmt.Errorf("run record: %w", err)
+	ctx, done, err := p.begin(ctx, runID)
+	if err != nil {
+		return nil, err
 	}
-	if !o.reaper {
-		// testcontainers reads this once, on first use, which is below.
-		if serr := os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true"); serr != nil {
-			return nil, serr
-		}
-		pr.Step("reaper off: the cluster outlives this process until Teardown")
+	defer done()
+	p.sweep(ctx, pr)
+	// Before anything exists, so a failure from here on is torn down.
+	if err = p.saveRecord(runID, record{PID: os.Getpid()}); err != nil {
+		return nil, fmt.Errorf("run record: %w", err)
 	}
 	cfg, err := p.start(ctx, runID, o.image, pr)
 	if err != nil {
@@ -206,6 +219,7 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 	if err != nil {
 		return nil, err
 	}
+	p.hold(runID, c)
 	name := k3s.Name(runID)
 	cfg, err := kubeconfig.ForRun(c.Kubeconfig, name, c.Server())
 	if err != nil {
@@ -218,7 +232,7 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 	if err != nil {
 		return nil, err
 	}
-	if err = p.saveRecord(runID, record{MergedInto: merged}); err != nil {
+	if err = p.saveRecord(runID, record{MergedInto: merged, PID: os.Getpid()}); err != nil {
 		return nil, fmt.Errorf("run record: %w", err)
 	}
 	pr.Step(fmt.Sprintf("context %s added to %s (the current context is unchanged)", name, merged))
@@ -289,7 +303,11 @@ func (p *Provider) Teardown(ctx context.Context, req *sdk.TeardownRequest, pr sd
 		return err
 	}
 	var errs []error
+	held := p.release(runID)
 	removed, err := p.docker().Remove(ctx, runID)
+	// Only now: closing the attachment stops k3s, and AutoRemove would race
+	// the removal above.
+	held.Release()
 	for _, r := range removed {
 		pr.Step("removed " + r)
 	}

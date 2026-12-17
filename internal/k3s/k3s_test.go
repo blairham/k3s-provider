@@ -6,10 +6,16 @@ package k3s
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestImageIsPinnedByDigest(t *testing.T) {
@@ -68,10 +74,140 @@ func TestContextHostReadsTheCLIsCurrentContext(t *testing.T) {
 	}
 }
 
-func TestDockerHostIsNeverOverridden(t *testing.T) {
+func TestDockerHostWinsOverTheContext(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	t.Setenv("DOCKER_HOST", "tcp://example.invalid:2375")
-	t.Setenv("DOCKER_CONTEXT", "colima")
-	if h, err := UseDockerCLIContext(); err != nil || h != "" || os.Getenv("DOCKER_HOST") != "tcp://example.invalid:2375" {
-		t.Fatalf("UseDockerCLIContext() = %q, %v; DOCKER_HOST %q", h, err, os.Getenv("DOCKER_HOST"))
+	t.Setenv("DOCKER_CONTEXT", "gone") // would be an error if it were read
+	cli, err := newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := cli.DaemonHost(); h != "tcp://example.invalid:2375" {
+		t.Errorf("DaemonHost() = %q", h)
+	}
+}
+
+func TestTheCurrentContextIsTheDaemon(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dir)
+	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("DOCKER_CONTEXT", "")
+	sum := sha256.Sum256([]byte("colima"))
+	meta := filepath.Join(dir, "contexts", "meta", hex.EncodeToString(sum[:]), "meta.json")
+	if err := os.MkdirAll(filepath.Dir(meta), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, []byte(`{"Endpoints":{"docker":{"Host":"unix:///x/colima.sock"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"currentContext":"colima"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli, err := newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := cli.DaemonHost(); h != "unix:///x/colima.sock" {
+		t.Errorf("DaemonHost() = %q", h)
+	}
+}
+
+// startWrapper runs the entrypoint wrapper around `sleep 60` in place of
+// k3s, with its stdin a pipe the test holds, as the attach connection is.
+func startWrapper(t *testing.T) (io.WriteCloser, chan error) {
+	t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	cmd := exec.Command("/bin/sh", "-c", wrapper(sleep), "k3s-provider", "60") //nolint:gosec // the test's own script
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	return in, done
+}
+
+func TestWrapperStopsTheServerAtEndOfStdin(t *testing.T) {
+	in, done := startWrapper(t)
+	if _, err := io.WriteString(in, "anything else\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("exited on a line that is not %q: %v", KeepLine, err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = in.Close()
+	select {
+	case err := <-done:
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("exit: %v, want killed by SIGTERM", err)
+		}
+		if ws, ok := ee.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("exit: %v, want killed by SIGTERM", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server still runs 10s after its stdin closed")
+	}
+}
+
+func TestWrapperKeepsTheServerAfterKeep(t *testing.T) {
+	in, done := startWrapper(t)
+	if _, err := io.WriteString(in, KeepLine+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = in.Close()
+	select {
+	case err := <-done:
+		t.Fatalf("exited after %q: %v", KeepLine, err)
+	case <-time.After(time.Second):
+	}
+}
+
+func TestReleaseAndKeep(t *testing.T) {
+	var nilCluster *Cluster
+	nilCluster.Release()
+	if err := nilCluster.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	w := &recorder{}
+	c := &Cluster{Stdin: w}
+	if err := c.Keep(); err != nil || w.String() != KeepLine+"\n" || w.closed != 1 {
+		t.Fatalf("Keep: %v, wrote %q, closed %d", err, w.String(), w.closed)
+	}
+}
+
+type recorder struct {
+	strings.Builder
+	closed int
+}
+
+func (r *recorder) Close() error {
+	r.closed++
+	return nil
+}
+
+func TestLabelsNameTheOwner(t *testing.T) {
+	l := Labels("chaos-a")
+	if l[LabelRun] != "chaos-a" || l[LabelManaged] != "true" || l[LabelPID] != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("labels %v", l)
+	}
+	if o := object("network", "n", l); o.PID != os.Getpid() || o.RunID != "chaos-a" || o.Host != l[LabelHost] {
+		t.Fatalf("object %+v", o)
 	}
 }

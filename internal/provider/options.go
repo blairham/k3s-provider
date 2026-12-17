@@ -16,7 +16,6 @@ import (
 const (
 	optImage     = "image"      // the k3s server image
 	optManifest  = "manifest"   // manifests to apply into the run's namespace, comma-separated
-	optReaper    = "reaper"     // testcontainers' reaper: true (default) or false, for chaos-lab -keep
 	prefSelector = "component." // component.<name>=<key>=<value>[,<key>=<value>...]
 	prefWorkload = "workload."  // workload.<name>=Deployment/<name> or StatefulSet/<name>
 	prefHTTPPort = "http-port." // http-port.<name>=8080
@@ -37,12 +36,11 @@ type options struct {
 	components map[string]*component
 	image      string
 	manifests  []string
-	reaper     bool
 }
 
 // parseOptions reads opts. Relative paths are resolved against base.
 func parseOptions(opts map[string]string, base string) (options, error) {
-	o := options{reaper: true, components: map[string]*component{}}
+	o := options{components: map[string]*component{}}
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -78,12 +76,6 @@ func (o *options) set(k, v, base string) error {
 			}
 			o.manifests = append(o.manifests, f)
 		}
-	case optReaper:
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("provider option %s=%q: want true or false", k, v)
-		}
-		o.reaper = b
 	default:
 		return o.setPerComponent(k, v)
 	}
@@ -150,6 +142,6 @@ func parseSelector(s string) (map[string]string, error) {
 }
 
 var knownOptions = []string{
-	optImage, optManifest, optReaper,
+	optImage, optManifest,
 	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
 }
