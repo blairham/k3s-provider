@@ -111,6 +111,10 @@ type fakeKube struct {
 	applied      []*unstructured.Unstructured
 	// chaosMesh records each install: "<context> <version> <cache dir's parent>".
 	chaosMesh []string
+	// scraped records each Prometheus waited for; prometheus, what was
+	// applied for it.
+	scraped    []string
+	prometheus []*unstructured.Unstructured
 }
 
 func (f *fakeKube) WaitAPI(context.Context, time.Duration) error { return nil }
@@ -120,8 +124,17 @@ func (f *fakeKube) EnsureNamespace(_ context.Context, ns string, _ time.Duration
 	return nil
 }
 
-func (f *fakeKube) Apply(_ context.Context, _ string, objs []*unstructured.Unstructured) error {
+func (f *fakeKube) Apply(_ context.Context, ns string, objs []*unstructured.Unstructured) error {
+	if ns == "monitoring" {
+		f.prometheus = append(f.prometheus, objs...)
+		return nil
+	}
 	f.applied = append(f.applied, objs...)
+	return nil
+}
+
+func (f *fakeKube) WaitScraped(_ context.Context, ns, svc, port string, _ time.Duration) error {
+	f.scraped = append(f.scraped, ns+"/"+svc+":"+port)
 	return nil
 }
 
@@ -377,13 +390,44 @@ func TestChaosMeshOptions(t *testing.T) {
 	}
 }
 
+// The default installs Prometheus, waits for it to hold samples and names it;
+// an endpoint of the caller's, or prometheus=false, installs none.
+func TestPrometheusOptions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts      map[string]string
+		endpoint  string
+		installed bool
+	}{
+		"default": {endpoint: "monitoring/prometheus:web", installed: true},
+		"off":     {opts: map[string]string{"prometheus": "false"}},
+		"another": {opts: map[string]string{"prometheus-endpoint": "http://p:9090"}, endpoint: "http://p:9090"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sandbox(t)
+			k := &fakeKube{}
+			p := newProvider(t, &fakeDocker{}, k)
+			env, err := p.Provision(context.Background(),
+				&chaos.ProvisionRequest{RunId: "chaos-p", Options: tc.opts}, &steps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := env.GetEndpoints()[chaos.EndpointPrometheus]; got != tc.endpoint {
+				t.Errorf("endpoint %q, want %q", got, tc.endpoint)
+			}
+			if (len(k.prometheus) > 0) != tc.installed || (len(k.scraped) == 1) != tc.installed {
+				t.Errorf("applied %d objects, waited for %v, want installed %v", len(k.prometheus), k.scraped, tc.installed)
+			}
+		})
+	}
+}
+
 func TestInfo(t *testing.T) {
 	p := &Provider{Version: "v"}
 	i, err := p.Info(context.Background())
 	if err != nil || i.GetName() != "k3s" || !i.GetCanProvision() || i.GetCanAttach() {
 		t.Fatalf("info %v, %v", i, err)
 	}
-	if !reflect.DeepEqual(i.GetCapabilityNames(), []string{chaos.CapChaosMesh}) {
+	if !reflect.DeepEqual(i.GetCapabilityNames(), []string{chaos.CapChaosMesh, chaos.CapContainerUsage}) {
 		t.Errorf("capabilities %v", i.GetCapabilityNames())
 	}
 	if _, err := p.Attach(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "not supported") {

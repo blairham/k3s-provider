@@ -56,3 +56,15 @@ func TestNotReadyNamesTheWorkloadsStillRollingOut(t *testing.T) {
 		t.Errorf("all ready: %v", err)
 	}
 }
+
+// An answer with no result is a Prometheus that has not scraped yet.
+func TestHasSamples(t *testing.T) {
+	if err := hasSamples([]byte(`{"data":{"result":[{"metric":{},"value":[1,"2"]}]}}`)); err != nil {
+		t.Errorf("one sample: %v", err)
+	}
+	for _, body := range []string{`{"data":{"result":[]}}`, `not json`} {
+		if hasSamples([]byte(body)) == nil {
+			t.Errorf("%s: want an error", body)
+		}
+	}
+}

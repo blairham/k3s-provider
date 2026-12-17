@@ -34,10 +34,12 @@ For each run it:
 3. installs a pinned [Chaos Mesh](https://chaos-mesh.org) (chart 2.8.10, the same as
    kind-compose-provider's, pointed at k3s's containerd socket), so chaos-lab's hard kill, network,
    IO and stress faults work;
-4. creates a namespace named after the run id, server-side applies the manifests you name into it,
+4. applies a pinned Prometheus that scrapes the cluster's container CPU and memory, so scenarios that
+   read container usage run;
+5. creates a namespace named after the run id, server-side applies the manifests you name into it,
    and waits until its Deployments, StatefulSets and DaemonSets are ready;
-5. hands chaos-lab the context, the namespace and each component's pod selector;
-6. after the run, removes the container with its volumes, the network and the context.
+6. hands chaos-lab the context, the namespace, Prometheus and each component's pod selector;
+7. after the run, removes the container with its volumes, the network and the context.
 
 A cluster does not outlive its run unless you ask:
 
@@ -66,11 +68,12 @@ kept run.
 | `image` | another k3s image (default: the pinned `rancher/k3s`) |
 | `chaos-mesh` | install Chaos Mesh: `true` (default) or `false` |
 | `chaos-mesh-version` | another Chaos Mesh chart version (default `2.8.10`) |
+| `prometheus` | install Prometheus: `true` (default) or `false` |
+| `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
 
 Unknown keys, and per-component keys for a component without `component.<name>`, are errors.
 
-Not yet: a scenario's own environment files or declared environment (refused, for now), and
-Prometheus (so scenarios that read container usage are skipped). With `chaos-mesh=false` a hard kill
+Not yet: a scenario's own environment files or declared environment (refused, for now). With `chaos-mesh=false` a hard kill
 is a pod delete, which needs a controller.
 
 Chaos Mesh's chart is downloaded once into the provider's own Helm cache
@@ -92,8 +95,8 @@ are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`
 
 ## Test
 
-`make test` needs no docker. `make e2e` runs chaos-lab's `HardKillRecovery` in container mode twice
-against two nginx replicas, each from nothing back to nothing, and fails if a run did not pass, if
+`make test` needs no docker. `make e2e` runs chaos-lab's `HardKillRecovery` twice and
+`CPUStressStaysReady` once in container mode against two nginx replicas, each from nothing back to nothing, and fails if a run did not pass, if
 its pods were replaced rather than restarted in place (the kill did not go through Chaos Mesh), or
 if it left anything behind: a container or network carrying its run id, a new dangling volume, a
 kubeconfig entry, a changed current context, or provider state.

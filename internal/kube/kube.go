@@ -9,6 +9,7 @@ package kube
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -169,6 +170,42 @@ func (c *Client) WaitWorkloads(ctx context.Context, ns string, timeout time.Dura
 	})
 	if err != nil {
 		return fmt.Errorf("not ready after %s: %s: %w", timeout, strings.Join(pending, ", "), err)
+	}
+	return nil
+}
+
+// WaitScraped waits until the Prometheus behind a Service port holds a
+// container's CPU: ready is not scraped, and a reader that asks before the
+// first scrape finds nothing.
+func (c *Client) WaitScraped(ctx context.Context, ns, svc, port string, timeout time.Duration) error {
+	var last error
+	err := wait.PollUntilContextTimeout(ctx, poll, timeout, true, func(ctx context.Context) (bool, error) {
+		body, qerr := c.CS.CoreV1().Services(ns).ProxyGet("http", svc, port, "/api/v1/query",
+			map[string]string{"query": `container_cpu_usage_seconds_total{container!=""}`}).DoRaw(ctx)
+		if qerr == nil {
+			qerr = hasSamples(body)
+		}
+		last = qerr
+		return qerr == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("prometheus %s/%s holds no container CPU after %s: %w", ns, svc, timeout, errors.Join(err, last))
+	}
+	return nil
+}
+
+// hasSamples is nil when a Prometheus query response holds a result.
+func hasSamples(body []byte) error {
+	var r struct {
+		Data struct {
+			Result []json.RawMessage `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return err
+	}
+	if len(r.Data.Result) == 0 {
+		return errors.New("no container CPU samples yet")
 	}
 	return nil
 }

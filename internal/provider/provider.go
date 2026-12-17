@@ -36,6 +36,7 @@ import (
 	"github.com/blairham/k3s-provider/internal/k3s"
 	"github.com/blairham/k3s-provider/internal/kube"
 	"github.com/blairham/k3s-provider/internal/kubeconfig"
+	"github.com/blairham/k3s-provider/internal/prometheus"
 )
 
 // Name is the provider's name: chaos-lab runs it as `-provider k3s`.
@@ -60,6 +61,7 @@ type Kube interface {
 	EnsureNamespace(ctx context.Context, ns string, timeout time.Duration) error
 	Apply(ctx context.Context, ns string, objs []*unstructured.Unstructured) error
 	WaitWorkloads(ctx context.Context, ns string, timeout time.Duration) error
+	WaitScraped(ctx context.Context, ns, svc, port string, timeout time.Duration) error
 }
 
 type realDocker struct{}
@@ -143,13 +145,14 @@ func (p *Provider) kube(rc *rest.Config) (Kube, error) {
 	return c, nil
 }
 
-// Info implements provider.Provider. chaos-mesh is promised because every
-// run's cluster gets it unless chaos-mesh=false; Info sees no options, so it
-// is a promise: chaos-lab's target detects what is really there.
+// Info implements provider.Provider. chaos-mesh and container-usage are
+// promised because every run's cluster gets Chaos Mesh and a Prometheus unless
+// the options say not to. Info sees no options, so these are promises:
+// chaos-lab's target detects what is really there.
 func (p *Provider) Info(context.Context) (*sdk.Info, error) {
 	return &sdk.Info{
 		Name: Name, Version: p.Version, CanProvision: true,
-		CapabilityNames: []string{chaos.CapChaosMesh},
+		CapabilityNames: []string{chaos.CapChaosMesh, chaos.CapContainerUsage},
 	}, nil
 }
 
@@ -256,8 +259,8 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 	return cfg, nil
 }
 
-// deploy waits for the cluster, makes the run's namespace, installs Chaos
-// Mesh unless the options say not to, and applies objs into the namespace.
+// deploy waits for the cluster, makes the run's namespace, installs the
+// add-ons the options leave on, and applies objs into the namespace.
 func (p *Provider) deploy(
 	ctx context.Context, cfg *api.Config, runID string, objs []*unstructured.Unstructured, o options,
 	pr sdk.Progress,
@@ -276,10 +279,8 @@ func (p *Provider) deploy(
 	if nerr := kc.EnsureNamespace(ctx, runID, apiTimeout); nerr != nil {
 		return nerr
 	}
-	if o.chaosMesh {
-		if cerr := p.chaosMesh(ctx, runID, o.chaosMeshVer, pr); cerr != nil {
-			return cerr
-		}
+	if aerr := p.addons(ctx, kc, runID, o, pr); aerr != nil {
+		return aerr
 	}
 	if len(objs) == 0 {
 		return nil
@@ -289,6 +290,46 @@ func (p *Provider) deploy(
 		return aerr
 	}
 	return kc.WaitWorkloads(ctx, runID, workloadTimeout)
+}
+
+// addons installs Prometheus and Chaos Mesh, as the options say. Prometheus
+// is applied first and waited for last, so it starts while Chaos Mesh does.
+func (p *Provider) addons(ctx context.Context, kc Kube, runID string, o options, pr sdk.Progress) error {
+	installProm := o.prometheus && o.promEndpoint == ""
+	if installProm {
+		objs, err := kube.Decode(prometheus.Manifest)
+		if err != nil {
+			return fmt.Errorf("prometheus manifest: %w", err)
+		}
+		if err := kc.Apply(ctx, prometheus.Namespace, objs); err != nil {
+			return fmt.Errorf("prometheus: %w", err)
+		}
+	}
+	if o.chaosMesh {
+		if err := p.chaosMesh(ctx, runID, o.chaosMeshVer, pr); err != nil {
+			return err
+		}
+	}
+	if !installProm {
+		return nil
+	}
+	if err := kc.WaitWorkloads(ctx, prometheus.Namespace, workloadTimeout); err != nil {
+		return fmt.Errorf("prometheus: %w", err)
+	}
+	if err := kc.WaitScraped(ctx, prometheus.Namespace, prometheus.Service, prometheus.Port, apiTimeout); err != nil {
+		return err
+	}
+	pr.Step("Prometheus scraping the cluster: " + prometheus.Endpoint)
+	return nil
+}
+
+// promEndpointFor is the Prometheus the descriptor names: the one the
+// options name, else the one installed, else none.
+func promEndpointFor(o options) string {
+	if o.promEndpoint != "" || !o.prometheus {
+		return o.promEndpoint
+	}
+	return prometheus.Endpoint
 }
 
 // chaosMesh installs the pinned Chaos Mesh, or version, into the run's
@@ -319,6 +360,9 @@ func describe(name, kubeconfigPath, ns string, o options) *sdk.Environment {
 		Namespace:   ns,
 		Label:       "k3s " + name,
 		Components:  map[string]*sdk.Component{},
+	}
+	if prom := promEndpointFor(o); prom != "" {
+		env.Endpoints = map[string]string{chaos.EndpointPrometheus: prom}
 	}
 	for n, c := range o.components {
 		env.Components[n] = &sdk.Component{

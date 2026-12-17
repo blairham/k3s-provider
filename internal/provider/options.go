@@ -18,9 +18,11 @@ const (
 	optManifest  = "manifest"   // manifests to apply into the run's namespace, comma-separated
 	optChaosMesh = "chaos-mesh" // install Chaos Mesh: true (default) or false
 	optCMVersion = "chaos-mesh-version"
-	prefSelector = "component." // component.<name>=<key>=<value>[,<key>=<value>...]
-	prefWorkload = "workload."  // workload.<name>=Deployment/<name> or StatefulSet/<name>
-	prefHTTPPort = "http-port." // http-port.<name>=8080
+	optProm      = "prometheus"          // install Prometheus: true (default) or false
+	optPromAt    = "prometheus-endpoint" // a Prometheus to read instead: <ns>/<service>:<port> or a URL
+	prefSelector = "component."          // component.<name>=<key>=<value>[,<key>=<value>...]
+	prefWorkload = "workload."           // workload.<name>=Deployment/<name> or StatefulSet/<name>
+	prefHTTPPort = "http-port."          // http-port.<name>=8080
 	prefReady    = "ready-path."
 	prefCtr      = "container."
 )
@@ -38,13 +40,15 @@ type options struct {
 	components   map[string]*component
 	image        string
 	chaosMeshVer string
+	promEndpoint string
 	manifests    []string
 	chaosMesh    bool
+	prometheus   bool
 }
 
 // parseOptions reads opts. Relative paths are resolved against base.
 func parseOptions(opts map[string]string, base string) (options, error) {
-	o := options{components: map[string]*component{}, chaosMesh: true}
+	o := options{components: map[string]*component{}, chaosMesh: true, prometheus: true}
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -70,12 +74,14 @@ func (o *options) set(k, v, base string) error {
 	switch k {
 	case optImage:
 		o.image = v
-	case optChaosMesh:
+	case optChaosMesh, optProm:
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return fmt.Errorf("provider option %s=%q: want true or false", k, v)
 		}
-		o.chaosMesh = b
+		*map[string]*bool{optChaosMesh: &o.chaosMesh, optProm: &o.prometheus}[k] = b
+	case optPromAt:
+		o.promEndpoint = v
 	case optCMVersion:
 		o.chaosMeshVer = v
 	case optManifest:
@@ -154,6 +160,6 @@ func parseSelector(s string) (map[string]string, error) {
 }
 
 var knownOptions = []string{
-	optImage, optManifest, optChaosMesh, optCMVersion,
+	optImage, optManifest, optChaosMesh, optCMVersion, optProm, optPromAt,
 	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
 }

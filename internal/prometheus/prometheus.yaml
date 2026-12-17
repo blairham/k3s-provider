@@ -1,0 +1,92 @@
+# A Prometheus for chaos-lab in a run's k3s cluster: one server that scrapes the
+# kubelet's cAdvisor metrics every 5s and keeps two hours of them in memory. A
+# copy of kind-compose-provider's internal/addons/prometheus.yaml.
+# chaos-lab reads container CPU and memory from it, by container ID.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k3s-provider-prometheus
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/metrics]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k3s-provider-prometheus
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: k3s-provider-prometheus}
+subjects: [{kind: ServiceAccount, name: prometheus, namespace: monitoring}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+data:
+  prometheus.yml: |
+    global: {scrape_interval: 5s}
+    scrape_configs:
+      - job_name: cadvisor
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}
+        tls_config: {insecure_skip_verify: true} # the run's own kubelet, on its own node
+        kubernetes_sd_configs: [{role: node}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels: {app: prometheus, app.kubernetes.io/managed-by: k3s-provider}
+spec:
+  selector: {matchLabels: {app: prometheus}}
+  template:
+    metadata: {labels: {app: prometheus}}
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: quay.io/prometheus/prometheus:v3.17.0
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/data, --storage.tsdb.retention.time=2h]
+          ports: [{name: http, containerPort: 9090}]
+          readinessProbe: {httpGet: {path: /-/ready, port: http}, periodSeconds: 2}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: config, configMap: {name: prometheus}}
+        - {name: data, emptyDir: {medium: Memory, sizeLimit: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels: {app.kubernetes.io/managed-by: k3s-provider}
+spec:
+  selector: {app: prometheus}
+  ports: [{name: web, port: 80, targetPort: http}]

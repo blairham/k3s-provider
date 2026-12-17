@@ -1,9 +1,10 @@
 name: E2E
 
-# `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery in
-# container mode, the kill going through the run's Chaos Mesh, twice, each from no cluster back to no cluster. It is the
-# only run of the provider against a real k3s container in CI, and the only
-# one on amd64 (developers run it on arm64).
+# `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery
+# (twice, the kill going through the run's Chaos Mesh) and CPUStressStaysReady
+# (measured by the run's Prometheus) in container mode, each from no cluster
+# back to no cluster. It is the only run of the provider against a real k3s
+# container in CI, and the only one on amd64 (developers run it on arm64).
 #
 # Its own workflow rather than a job in ci.yml: that file only calls the shared
 # go-ci.yml, and this takes far longer than the checks there.
@@ -74,7 +75,7 @@ jobs:
 
       # The test skips when its inputs are unset, and a skip exits 0: require
       # the pass line, so a run that tested nothing fails.
-      - name: Run the scenario twice
+      - name: Run the scenarios
         working-directory: k3s-provider
         run: |
           set -euo pipefail
