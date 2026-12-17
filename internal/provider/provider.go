@@ -42,6 +42,7 @@ import (
 	"github.com/blairham/k3s-provider/internal/kube"
 	"github.com/blairham/k3s-provider/internal/kubeconfig"
 	"github.com/blairham/k3s-provider/internal/prometheus"
+	"github.com/blairham/k3s-provider/internal/registry"
 	"github.com/blairham/k3s-provider/internal/services"
 )
 
@@ -56,7 +57,8 @@ const (
 // Docker starts and removes a run's k3s container; k3s's functions satisfy
 // it, tests fake it.
 type Docker interface {
-	Start(ctx context.Context, runID, image string, logf func(string)) (*k3s.Cluster, error)
+	Start(ctx context.Context, s k3s.Spec, logf func(string)) (*k3s.Cluster, error)
+	RemoveImages(ctx context.Context, names []string, prefix string) ([]string, error)
 	Remove(ctx context.Context, runID string) ([]string, error)
 	Objects(ctx context.Context) ([]k3s.Object, error)
 }
@@ -78,8 +80,12 @@ type KindAWS interface {
 
 type realDocker struct{}
 
-func (realDocker) Start(ctx context.Context, runID, image string, logf func(string)) (*k3s.Cluster, error) {
-	return k3s.Start(ctx, runID, image, logf)
+func (realDocker) Start(ctx context.Context, s k3s.Spec, logf func(string)) (*k3s.Cluster, error) {
+	return k3s.Start(ctx, s, logf)
+}
+
+func (realDocker) RemoveImages(ctx context.Context, names []string, prefix string) ([]string, error) {
+	return k3s.RemoveImages(ctx, names, prefix)
 }
 
 func (realDocker) Remove(ctx context.Context, runID string) ([]string, error) {
@@ -101,6 +107,9 @@ type Provider struct {
 	InstallChaosMesh func(ctx context.Context, c chaosmesh.Cluster, version, cacheDir string) error
 	// KindAWS makes the runner for a kind-aws binary; nil runs the real CLI.
 	KindAWS func(bin string) KindAWS
+	// KindCompose makes the runner for a kind-compose binary; nil runs the
+	// real CLI.
+	KindCompose func(bin string) KindCompose
 	// StateDir holds each run's record and kubeconfig; CacheDir holds Helm's
 	// chart cache, shared by every run.
 	StateDir, CacheDir string
@@ -184,7 +193,7 @@ func (p *Provider) Provision(
 	pr sdk.Progress,
 ) (*sdk.Environment, error) {
 	runID := req.GetRunId()
-	o, objs, err := p.request(req)
+	w, o, err := p.request(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -194,15 +203,20 @@ func (p *Provider) Provision(
 	}
 	defer done()
 	p.sweep(ctx, pr)
+	rec := record{PID: os.Getpid()}
+	if w.compose != nil {
+		rec.Images = w.compose.images
+	}
 	// Before anything exists, so a failure from here on is torn down.
-	if err = p.saveRecord(runID, record{PID: os.Getpid()}); err != nil {
+	if err = p.saveRecord(runID, rec); err != nil {
 		return nil, fmt.Errorf("run record: %w", err)
 	}
-	cfg, err := p.start(ctx, runID, o.image, pr)
+	cfg, err := p.start(ctx, runID, &rec, w, o, pr)
 	if err != nil {
 		return nil, err
 	}
-	eps, err := p.deploy(ctx, cfg, runID, objs, o, pr)
+	w.registry = rec.Registry
+	eps, err := p.deploy(ctx, cfg, runID, w, o, pr)
 	if err != nil {
 		return nil, err
 	}
@@ -211,45 +225,64 @@ func (p *Provider) Provision(
 	return describe(name, p.kubeconfigPath(runID), runID, eps, o), nil
 }
 
+// workload is what a run deploys: manifests, and a compose project or nil.
+type workload struct {
+	compose *composeProject
+	// registry is where the project's built images are pushed, "" for none.
+	registry string
+	objs     []*unstructured.Unstructured
+}
+
+// needsRegistry reports whether the run builds images.
+func (w workload) needsRegistry() bool { return w.compose != nil && w.compose.builds }
+
 // request checks a provision request and reads what it names, before
-// anything is created.
-func (p *Provider) request(req *sdk.ProvisionRequest) (options, []*unstructured.Unstructured, error) {
+// anything is created. A refusal leaves nothing in the state dir.
+func (p *Provider) request(ctx context.Context, req *sdk.ProvisionRequest) (workload, options, error) {
 	if err := checkRunID(req.GetRunId()); err != nil {
-		return options{}, nil, status.Error(codes.InvalidArgument, err.Error())
+		return workload{}, options{}, status.Error(codes.InvalidArgument, err.Error())
 	}
+	w, o, err := p.read(ctx, req)
+	if err != nil {
+		// Only a rendered environment can be there yet.
+		_ = os.Remove(p.runPath(req.GetRunId(), composeFile)) //nolint:errcheck // the refusal is the error to report
+	}
+	return w, o, err
+}
+
+// read is request, once the run id is known to be safe.
+func (p *Provider) read(ctx context.Context, req *sdk.ProvisionRequest) (workload, options, error) {
+	var w workload
 	base := req.GetWorkDir()
 	if base == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return options{}, nil, err
+			return w, options{}, err
 		}
 		base = wd
 	}
 	o, err := parseOptions(req.GetOptions(), base)
 	if err != nil {
-		return o, nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if len(req.GetEnvironmentFiles()) > 0 || len(req.GetRig().GetComponents()) > 0 {
-		return o, nil, status.Error(codes.Unimplemented,
-			"k3s-provider does not deploy a scenario's environment files or declared environment yet; "+
-				"name manifests with -provider-opt manifest=<file> and the components with component.<name>=<selector>")
+		return w, o, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if err := p.checkServices(o); err != nil {
-		return o, nil, status.Error(codes.InvalidArgument, err.Error())
+		return w, o, status.Error(codes.InvalidArgument, err.Error())
 	}
-	var objs []*unstructured.Unstructured
+	if w.compose, err = p.compose(ctx, req, &o, base); err != nil {
+		return w, o, status.Error(codes.InvalidArgument, err.Error())
+	}
 	for _, f := range o.manifests {
 		b, rerr := os.ReadFile(f) //nolint:gosec // a manifest the person running chaos-lab named
 		if rerr != nil {
-			return o, nil, status.Errorf(codes.InvalidArgument, "manifest: %v", rerr)
+			return w, o, status.Errorf(codes.InvalidArgument, "manifest: %v", rerr)
 		}
 		d, derr := kube.Decode(b)
 		if derr != nil {
-			return o, nil, status.Errorf(codes.InvalidArgument, "manifest %s: %v", f, derr)
+			return w, o, status.Errorf(codes.InvalidArgument, "manifest %s: %v", f, derr)
 		}
-		objs = append(objs, d...)
+		w.objs = append(w.objs, d...)
 	}
-	return o, objs, nil
+	return w, o, nil
 }
 
 // checkServices checks the services config and the kind-aws binary, so a run
@@ -271,13 +304,17 @@ func (p *Provider) checkServices(o options) error {
 }
 
 // start starts the run's k3s, writes its kubeconfig and merges its context
-// into the user's, and returns the run's kubeconfig.
-func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progress) (*api.Config, error) {
-	c, err := p.docker().Start(ctx, runID, image, pr.Step)
+// into the user's, and returns the run's kubeconfig. rec is the run's record,
+// saved again with what starting added to it.
+func (p *Provider) start(
+	ctx context.Context, runID string, rec *record, w workload, o options, pr sdk.Progress,
+) (*api.Config, error) {
+	c, err := p.docker().Start(ctx, k3s.Spec{RunID: runID, Image: o.image, Registry: w.needsRegistry()}, pr.Step)
 	if err != nil {
 		return nil, err
 	}
 	p.hold(runID, c)
+	rec.Registry = registryRef(runID, c.RegistryPort)
 	name := k3s.Name(runID)
 	cfg, err := kubeconfig.ForRun(c.Kubeconfig, name, c.Server())
 	if err != nil {
@@ -290,7 +327,8 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 	if err != nil {
 		return nil, err
 	}
-	if err = p.saveRecord(runID, record{MergedInto: merged, PID: os.Getpid()}); err != nil {
+	rec.MergedInto = merged
+	if err = p.saveRecord(runID, *rec); err != nil {
 		return nil, fmt.Errorf("run record: %w", err)
 	}
 	pr.Step(fmt.Sprintf("context %s added to %s (the current context is unchanged)", name, merged))
@@ -298,11 +336,10 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 }
 
 // deploy waits for the cluster, makes the run's namespace, installs the
-// add-ons the options leave on and the stand-ins they ask for, and applies
-// objs into the namespace. It returns the endpoints for the descriptor.
+// add-ons the options leave on and the stand-ins they ask for, and deploys w
+// into the namespace. It returns the endpoints for the descriptor.
 func (p *Provider) deploy(
-	ctx context.Context, cfg *api.Config, runID string, objs []*unstructured.Unstructured, o options,
-	pr sdk.Progress,
+	ctx context.Context, cfg *api.Config, runID string, w workload, o options, pr sdk.Progress,
 ) (map[string]string, error) {
 	rc, err := clientcmd.NewDefaultClientConfig(*cfg, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
@@ -318,6 +355,12 @@ func (p *Provider) deploy(
 	if nerr := kc.EnsureNamespace(ctx, runID, apiTimeout); nerr != nil {
 		return nil, nerr
 	}
+	if w.needsRegistry() {
+		// Waited for before the push, so it starts with the add-ons.
+		if rerr := applyManifest(ctx, kc, registry.Namespace, registry.Manifest); rerr != nil {
+			return nil, fmt.Errorf("registry: %w", rerr)
+		}
+	}
 	if aerr := p.addons(ctx, kc, runID, o, pr); aerr != nil {
 		return nil, aerr
 	}
@@ -332,14 +375,33 @@ func (p *Provider) deploy(
 		}
 		maps.Copy(eps, seps)
 	}
-	if len(objs) == 0 {
+	if len(w.objs) > 0 {
+		pr.Step(fmt.Sprintf("applying %d object(s) into namespace %s", len(w.objs), runID))
+		if aerr := kc.Apply(ctx, runID, w.objs); aerr != nil {
+			return nil, aerr
+		}
+		if werr := kc.WaitWorkloads(ctx, runID, workloadTimeout); werr != nil {
+			return nil, werr
+		}
+	}
+	if w.compose == nil {
 		return eps, nil
 	}
-	pr.Step(fmt.Sprintf("applying %d object(s) into namespace %s", len(objs), runID))
-	if aerr := kc.Apply(ctx, runID, objs); aerr != nil {
-		return nil, aerr
+	if w.needsRegistry() {
+		if rerr := kc.WaitWorkloads(ctx, registry.Namespace, workloadTimeout); rerr != nil {
+			return nil, fmt.Errorf("registry: %w", rerr)
+		}
 	}
-	return eps, kc.WaitWorkloads(ctx, runID, workloadTimeout)
+	return eps, p.deployCompose(ctx, runID, w.compose, w.registry, o, pr)
+}
+
+// applyManifest applies one of the provider's own manifests.
+func applyManifest(ctx context.Context, kc Kube, ns string, manifest []byte) error {
+	objs, err := kube.Decode(manifest)
+	if err != nil {
+		return err
+	}
+	return kc.Apply(ctx, ns, objs)
 }
 
 // installServices installs the services config's stand-ins into the run's
@@ -383,11 +445,7 @@ func (p *Provider) installServices(
 func (p *Provider) addons(ctx context.Context, kc Kube, runID string, o options, pr sdk.Progress) error {
 	installProm := o.prometheus && o.promEndpoint == ""
 	if installProm {
-		objs, err := kube.Decode(prometheus.Manifest)
-		if err != nil {
-			return fmt.Errorf("prometheus manifest: %w", err)
-		}
-		if err := kc.Apply(ctx, prometheus.Namespace, objs); err != nil {
+		if err := applyManifest(ctx, kc, prometheus.Namespace, prometheus.Manifest); err != nil {
 			return fmt.Errorf("prometheus: %w", err)
 		}
 	}
@@ -488,6 +546,13 @@ func (p *Provider) Teardown(ctx context.Context, req *sdk.TeardownRequest, pr sd
 	file := ""
 	if rec != nil {
 		file = rec.MergedInto
+		images, ierr := p.docker().RemoveImages(ctx, rec.Images, rec.Registry)
+		for _, i := range images {
+			pr.Step("removed image " + i)
+		}
+		if ierr != nil {
+			errs = append(errs, ierr)
+		}
 	}
 	if err := kubeconfig.Remove(k3s.Name(runID), file); err != nil {
 		errs = append(errs, err)

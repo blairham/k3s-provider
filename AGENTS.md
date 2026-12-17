@@ -7,7 +7,7 @@ Guidance for AI coding agents working in this repo. `CLAUDE.md` imports it.
 chaos-lab's provider for its `container` run mode: Kubernetes in one container. chaos-lab starts the
 binary through HashiCorp go-plugin (gRPC) and calls Info, Provision and Teardown; for each run the
 provider starts k3s in docker through the Docker client (`github.com/moby/moby/client`), applies
-the manifests its options name, and answers with an `EnvironmentDescriptor`. Module
+the manifests its options name or the scenario's compose project, and answers with an `EnvironmentDescriptor`. Module
 `github.com/blairham/k3s-provider`, Go 1.27.
 
 ## Quick reference
@@ -17,7 +17,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 | `make build` | `build/k3s-provider` |
 | `make install` | `go install` it, where chaos-lab finds it on PATH |
 | `make test` | `go test -race ./...` (no docker) |
-| `make e2e` | five chaos-lab scenario runs in container mode, nothing to nothing (docker, kind-aws on PATH, about ten minutes) |
+| `make e2e` | seven chaos-lab scenario runs in container mode, nothing to nothing (docker, kind-aws and kind-compose on PATH, about ten minutes) |
 | `make docs` | regenerate `docs/cli.md` |
 
 ## Structure
@@ -41,6 +41,8 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code.
 - `internal/services/`: chaos-lab's `redis` and `kafka` endpoints from a kind-aws services config and
   the instance installed from it. A copy of kind-compose-provider's `internal/services`.
+- `internal/kc/`: the kind-compose CLI (`config`, `up`, `describe`). Never kind-compose's code.
+- `internal/registry/`: the registry manifest for runs that build images.
 - `internal/run/`: runs another CLI, streaming its output.
 - `e2e/`: the end-to-end test, built only with `-tags e2e`.
 
@@ -84,9 +86,24 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   survive. A name that already exists is refused. Teardown removes the three entries from the file
   the run record says they went into, and clears the current context only if it was the run's. The
   descriptor names the run's own kubeconfig (`$XDG_STATE_HOME/k3s-provider/runs/<run id>.kubeconfig`).
-- **Options are strict.** Unknown keys, and per-component keys for a component no `component.<name>`
-  declared, are errors. Environment files and a declared `RigSpec` are refused with Unimplemented
-  until the provider can deploy them.
+- **Options are strict.** Unknown keys, and per-component keys for a component that neither
+  `component.<name>` nor the compose project has, are errors.
+- **Compose projects go through kind-compose's CLI** (`internal/provider/compose.go`), as a `context:`
+  target on the run's cluster and namespace. The scenario's environment files win, then its `RigSpec`
+  (rendered by chaos-lab's `sdk/go/rig`), then the `file` option. The project is read with
+  `kind-compose config` before the cluster exists, so a bad one is refused early.
+- **Built images go through a registry in the run's cluster**, not `ctr images import`: for a
+  `context:` target kind-compose builds, pushes and deploys in one `up`, and refuses a built image with
+  nowhere to push it. The registry is a pod on the node's network (port 5000), so there is still one
+  container per run; docker pushes to a published port of `127.0.0.1` (which docker treats as insecure
+  by default), and `registries.yaml`, copied in before k3s starts, mirrors that name to the node's own
+  port. It exists only when the project builds. A built `image:` naming a real registry is refused,
+  because kind-compose would push it there.
+- **There is no `kind-compose down`.** The cluster takes everything in it, which also works after a
+  SIGKILL, when `down` could not reach a cluster. What is left outside is kept findable:
+  kind-compose's state is in `runs/<run id>.kind-compose` (`KIND_COMPOSE_STATE_DIR`), the images'
+  exact names and the registry prefix (which holds the run id) are in the record, and published ports
+  use `publish: loadBalancer`, because kind-compose's default forwarder is a detached process.
 - **Chaos Mesh in every run's cluster, unless `chaos-mesh=false`.** Chart 2.8.10
   (kind-compose-provider's pin: the first whose arm64 chaos-daemon ships an arm64 toda) through
   Helm's Go SDK, in `chaos-mesh`, installed after the API is ready and before the manifests. k3s
@@ -122,8 +139,8 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - `ci.yml` calls `blairham/.github`'s `go-ci.yml` (Pre-commit, Build and test on Ubuntu and macOS,
   Fuzz); its checks report as `CI / <job>`.
 - `e2e.yml` runs `make e2e` on an amd64 runner for every pull request, every push to `main` and
-  weekly, with the chaos-lab version `go.mod` requires and a pinned kind-aws release (bumped in the
-  workflow by hand). It fails if the test skipped.
+  weekly, with the chaos-lab version `go.mod` requires and pinned kind-aws and kind-compose releases
+  (bumped in the workflow by hand). It fails if the test skipped.
 - `pr-title.yml` requires a Conventional Commit title: it is the changelog entry and the bump.
 - Releases are release-please's (`release-please.yml`): merging its `chore(main): release X.Y.Z`
   pull request tags and calls `release.yml`, which runs `go-release.yml`: archives, a signed
@@ -141,9 +158,11 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - The wrapper is unit-tested with `sleep` in place of k3s (stdin EOF stops it; `keep` does not),
   and each sweep rule has a case that a mutant of it fails.
 - `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery`
-  (twice), `CPUStressStaysReady`, `RedisRoundTrip` and `KafkaRoundTrip` in `-mode container` against
-  `e2e/testdata/web.yaml` (two nginx replicas) and, for the last two, `e2e/testdata/services.yml`, with a sandboxed
+  (twice) and `CPUStressStaysReady` against `e2e/testdata/web.yaml` (two nginx replicas),
+  `RedisRoundTrip` and `KafkaRoundTrip` against `e2e/testdata/services.yml`,
+  `DeclaredEnvironmentRecovery`, and `HardKillRecovery` against `e2e/testdata/built` (an image the run
+  builds), with a sandboxed
   kubeconfig, state and cache dir, and fails if a run did not PASS, if the killed pods were replaced
   rather than restarted in place (chaos-lab's evidence that the kill went through Chaos Mesh), or
-  left a labeled container or network, a new dangling volume, a kubeconfig entry, a changed current
+  left a labeled container or network, an image named after it, a new dangling volume, a kubeconfig entry, a changed current
   context, or provider state.

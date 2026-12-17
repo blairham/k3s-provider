@@ -22,6 +22,8 @@ const (
 	optPromAt    = "prometheus-endpoint" // a Prometheus to read instead: <ns>/<service>:<port> or a URL
 	optServices  = "services"            // a kind-aws config: its rds, elasticache and msk stand-ins
 	optKindAWS   = "kind-aws"            // the kind-aws binary
+	optFile      = "file"                // compose files to deploy with kind-compose, comma-separated
+	optKC        = "kind-compose"        // the kind-compose binary
 	prefSelector = "component."          // component.<name>=<key>=<value>[,<key>=<value>...]
 	prefWorkload = "workload."           // workload.<name>=Deployment/<name> or StatefulSet/<name>
 	prefHTTPPort = "http-port."          // http-port.<name>=8080
@@ -45,14 +47,22 @@ type options struct {
 	promEndpoint string
 	services     string
 	kindAWS      string
+	kindCompose  string
 	manifests    []string
+	files        []string
 	chaosMesh    bool
 	prometheus   bool
 }
 
 // parseOptions reads opts. Relative paths are resolved against base.
 func parseOptions(opts map[string]string, base string) (options, error) {
-	o := options{components: map[string]*component{}, chaosMesh: true, prometheus: true, kindAWS: "kind-aws"}
+	o := options{
+		components:  map[string]*component{},
+		chaosMesh:   true,
+		prometheus:  true,
+		kindAWS:     "kind-aws",
+		kindCompose: "kind-compose",
+	}
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -89,11 +99,11 @@ func (o *options) set(k, v, base string) error {
 	case optCMVersion:
 		o.chaosMeshVer = v
 	case optManifest:
-		for f := range strings.SplitSeq(v, ",") {
-			if f = strings.TrimSpace(f); f != "" {
-				o.manifests = append(o.manifests, abs(f, base))
-			}
-		}
+		o.manifests = paths(v, base)
+	case optFile:
+		o.files = paths(v, base)
+	case optKC:
+		o.kindCompose = v
 	case optServices:
 		o.services = abs(v, base)
 	case optKindAWS:
@@ -102,6 +112,17 @@ func (o *options) set(k, v, base string) error {
 		return o.setPerComponent(k, v)
 	}
 	return nil
+}
+
+// paths reads a comma-separated list of paths, resolved against base.
+func paths(v, base string) []string {
+	var out []string
+	for f := range strings.SplitSeq(v, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, abs(f, base))
+		}
+	}
+	return out
 }
 
 // abs is p, resolved against base; "" stays "".
@@ -128,6 +149,11 @@ func (o *options) setPerComponent(k, v string) error {
 			continue
 		}
 		c := o.components[name]
+		// A compose service's port and ready path need no selector: which
+		// services there are is known once the project is read.
+		if c == nil && (pref == prefHTTPPort || pref == prefReady) {
+			c = o.component(name)
+		}
 		if c == nil {
 			return fmt.Errorf("provider option %s: no %s%s=<selector> names that component", k, prefSelector, name)
 		}
@@ -173,6 +199,6 @@ func parseSelector(s string) (map[string]string, error) {
 
 var knownOptions = []string{
 	optImage, optManifest, optChaosMesh, optCMVersion, optProm, optPromAt,
-	optServices, optKindAWS,
+	optServices, optKindAWS, optFile, optKC,
 	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
 }

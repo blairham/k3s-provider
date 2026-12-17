@@ -2,8 +2,9 @@ name: E2E
 
 # `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery
 # (twice, the kill going through the run's Chaos Mesh), CPUStressStaysReady
-# (measured by the run's Prometheus), and RedisRoundTrip and KafkaRoundTrip
-# (kind-aws's stand-ins) in container mode, each from no cluster back to no
+# (measured by the run's Prometheus), RedisRoundTrip and KafkaRoundTrip
+# (kind-aws's stand-ins), DeclaredEnvironmentRecovery, and HardKillRecovery on
+# an image the run builds, in container mode, each from no cluster back to no
 # cluster. It is the only run of the provider against a real k3s container in
 # CI, and the only one on amd64 (developers run it on arm64).
 #
@@ -30,10 +31,12 @@ concurrency:
 env:
   # The kind-aws release whose stand-ins the Redis and Kafka scenarios use.
   KIND_AWS_VERSION: v0.4.0
+  # The kind-compose release that deploys compose projects.
+  KIND_COMPOSE_VERSION: v0.5.0
 
 jobs:
   e2e:
-    name: HardKillRecovery on k3s (amd64)
+    name: Scenarios on k3s (amd64)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -78,10 +81,11 @@ jobs:
         working-directory: chaos-lab
         run: make build examples
 
-      - name: Install kind-aws
+      - name: Install kind-aws and kind-compose
         run: |
           set -euo pipefail
           GOBIN="$RUNNER_TEMP/bin" go install "github.com/blairham/kind-aws/cmd/kind-aws@$KIND_AWS_VERSION"
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/blairham/kind-compose/cmd/kind-compose@$KIND_COMPOSE_VERSION"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # The test skips when its inputs are unset, and a skip exits 0: require

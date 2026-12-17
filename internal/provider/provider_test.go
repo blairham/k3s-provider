@@ -72,6 +72,7 @@ type fakeDocker struct {
 	startErr error
 	started  []string
 	removed  []string
+	images   []string // each RemoveImages with something to remove: "<names> <prefix>"
 	objects  []k3s.Object
 	stdin    map[string]*stdinRec
 }
@@ -87,7 +88,15 @@ func (r *stdinRec) Close() error {
 	return nil
 }
 
-func (f *fakeDocker) Start(_ context.Context, runID, _ string, _ func(string)) (*k3s.Cluster, error) {
+func (f *fakeDocker) RemoveImages(_ context.Context, names []string, prefix string) ([]string, error) {
+	if len(names) > 0 || prefix != "" {
+		f.images = append(f.images, strings.Join(names, ",")+" "+prefix)
+	}
+	return names, nil
+}
+
+func (f *fakeDocker) Start(_ context.Context, s k3s.Spec, _ func(string)) (*k3s.Cluster, error) {
+	runID := s.RunID
 	f.started = append(f.started, runID)
 	if f.startErr != nil {
 		return nil, f.startErr
@@ -96,8 +105,13 @@ func (f *fakeDocker) Start(_ context.Context, runID, _ string, _ func(string)) (
 		f.stdin = map[string]*stdinRec{}
 	}
 	f.stdin[runID] = &stdinRec{}
+	reg := 0
+	if s.Registry {
+		reg = 41235
+	}
 	return &k3s.Cluster{
-		Name: k3s.Name(runID), HostPort: 41234, Kubeconfig: []byte(k3sKubeconfig), Stdin: f.stdin[runID],
+		RegistryPort: reg,
+		Name:         k3s.Name(runID), HostPort: 41234, Kubeconfig: []byte(k3sKubeconfig), Stdin: f.stdin[runID],
 	}, nil
 }
 
@@ -328,11 +342,17 @@ func TestTeardownOfNothing(t *testing.T) {
 
 func TestProvisionRefusesBeforeStartingAnything(t *testing.T) {
 	cases := map[string]*chaos.ProvisionRequest{
-		"a bad run id":        {RunId: "../x"},
-		"an unknown option":   {RunId: "chaos-a", Options: map[string]string{"nope": "1"}},
-		"a missing manifest":  {RunId: "chaos-a", Options: map[string]string{"manifest": "/does/not/exist.yaml"}},
-		"environment files":   {RunId: "chaos-a", EnvironmentFiles: []string{"/x/compose.yaml"}},
-		"a declared rig":      {RunId: "chaos-a", Rig: &chaos.RigSpec{Components: []string{"web"}}},
+		"a bad run id":       {RunId: "../x"},
+		"an unknown option":  {RunId: "chaos-a", Options: map[string]string{"nope": "1"}},
+		"a missing manifest": {RunId: "chaos-a", Options: map[string]string{"manifest": "/does/not/exist.yaml"}},
+		"environment files that are not there": {
+			RunId: "chaos-a", EnvironmentFiles: []string{"/does/not/exist/compose.yaml"},
+			Options: map[string]string{"kind-compose": "false"},
+		},
+		"a declared rig of nothing": {RunId: "chaos-a", Rig: &chaos.RigSpec{Components: []string{"web"}}},
+		"no kind-compose": {
+			RunId: "chaos-a", Options: map[string]string{"file": "x.yaml", "kind-compose": "/does/not/exist"},
+		},
 		"a knob for no thing": {RunId: "chaos-a", Options: map[string]string{"http-port.web": "80"}},
 		"a bad workload": {
 			RunId:   "chaos-a",
@@ -345,8 +365,8 @@ func TestProvisionRefusesBeforeStartingAnything(t *testing.T) {
 		d := &fakeDocker{}
 		p := newProvider(t, d, &fakeKube{})
 		_, err := p.Provision(context.Background(), req, &steps{})
-		if c := status.Code(err); c != codes.InvalidArgument && c != codes.Unimplemented {
-			t.Errorf("%s: err %v, want InvalidArgument or Unimplemented", name, err)
+		if c := status.Code(err); c != codes.InvalidArgument {
+			t.Errorf("%s: err %v, want InvalidArgument", name, err)
 		}
 		if len(d.started) != 0 {
 			t.Errorf("%s: started a cluster", name)

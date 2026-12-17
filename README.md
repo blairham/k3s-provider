@@ -39,11 +39,15 @@ For each run it:
 5. creates a namespace named after the run id and, with `services=<kind-aws.yml>`, installs
    [kind-aws](https://github.com/blairham/kind-aws)'s RDS, ElastiCache and MSK stand-ins into it at the
    AWS names the file declares;
-6. server-side applies the manifests you name into it,
+6. deploys the environment the scenario brings (its compose files, or the one it declares), or the
+   compose files you name, into that namespace with
+   [kind-compose](https://github.com/blairham/kind-compose), building its images;
+7. server-side applies the manifests you name into it,
    and waits until its Deployments, StatefulSets and DaemonSets are ready;
-7. hands chaos-lab the context, the namespace, each component's pod selector, and the Prometheus,
+8. hands chaos-lab the context, the namespace, each component's pod selector, and the Prometheus,
    Redis and Kafka endpoints;
-8. after the run, removes the container with its volumes, the network and the context.
+9. after the run, removes the container with its volumes, the network, the context and the images built
+   for the run.
 
 A cluster does not outlive its run unless you ask:
 
@@ -65,6 +69,8 @@ kept run.
 | Key | |
 | --- | --- |
 | `manifest` | Kubernetes manifests to apply into the run's namespace (comma-separated paths) |
+| `file` | compose files to deploy with kind-compose (comma-separated paths) |
+| `kind-compose` | the kind-compose binary (default: `kind-compose` on `PATH`; v0.5.0 or later) |
 | `component.<name>` | a component's pod label selector, `key=value[,key=value...]` |
 | `workload.<name>` | its controller, `Deployment/<name>` or `StatefulSet/<name>`, for Scale |
 | `http-port.<name>`, `ready-path.<name>` | what chaos-lab's HTTP primitives use |
@@ -77,7 +83,8 @@ kept run.
 | `services` | a `kind-aws.yml` whose `rds`, `elasticache` and `msk` sections to install |
 | `kind-aws` | the kind-aws binary (default: `kind-aws` on `PATH`; v0.4.0 or later) |
 
-Unknown keys, and per-component keys for a component without `component.<name>`, are errors.
+Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
+service names, are errors.
 
 **AWS stand-ins.** With `services`, chaos-lab's `redis` endpoint is the file's first ElastiCache
 replication group (TLS checked against its primary endpoint name, its AUTH token) and `kafka` its first
@@ -86,8 +93,22 @@ MSK cluster at its real broker names, on its most guarded open listener (SASL/SC
 in before your manifests, so your pods find them by their AWS names. `kind-aws services install` has no
 S3 or Pod Identity; the run says so when the file declares them.
 
-Not yet: a scenario's own environment files or declared environment (refused, for now). With `chaos-mesh=false` a hard kill
-is a pod delete, which needs a controller.
+**Compose projects.** A scenario's own environment files win, then the environment it declares, then
+`file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose
+service is a component, with its selector and workload from what kind-compose deployed; set
+`http-port.<service>` and `ready-path.<service>` for the HTTP primitives. A few things follow from the
+cluster being a `context:` target to kind-compose:
+
+- Images the project builds are pushed to a registry inside the run's cluster, published on a free port
+  of `127.0.0.1` and started only when there is something to build. A built service whose `image:`
+  names a real registry is refused: kind-compose would push it there.
+- A service that is hard-killed needs `restart: always` (or `unless-stopped`) to come back.
+- Published `ports:` become a LoadBalancer Service inside the cluster and are not forwarded to this
+  machine, so concurrent runs never fight over a port.
+- Bind mounts are refused; use `configs:` or build the files in.
+- A built service with an `image:` of its own leaves that tag in docker, as `docker compose build` does.
+
+With `chaos-mesh=false` a hard kill is a pod delete, which needs a controller.
 
 Chaos Mesh's chart is downloaded once into the provider's own Helm cache
 (`$XDG_CACHE_HOME/k3s-provider/helm`), never your Helm config. Its images are pulled into each
@@ -108,8 +129,9 @@ are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`
 
 ## Test
 
-`make test` needs no docker. With kind-aws on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
-`CPUStressStaysReady`, `RedisRoundTrip` and `KafkaRoundTrip` in container mode, each from nothing back to nothing, and fails if a run did not pass, if
+`make test` needs no docker. With kind-aws and kind-compose on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
+`CPUStressStaysReady`, `RedisRoundTrip`, `KafkaRoundTrip`, `DeclaredEnvironmentRecovery`, and
+`HardKillRecovery` on an image the run builds, in container mode, each from nothing back to nothing, and fails if a run did not pass, if
 its pods were replaced rather than restarted in place (the kill did not go through Chaos Mesh), or
 if it left anything behind: a container or network carrying its run id, a new dangling volume, a
 kubeconfig entry, a changed current context, or provider state.

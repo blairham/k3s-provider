@@ -22,6 +22,7 @@ package k3s
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +80,7 @@ exec ` + bin + ` "$@" </dev/null 3<&-`
 
 const (
 	apiPort        = "6443/tcp"
+	registryPort   = 5000 // the run's registry, on the node's network
 	kubeconfigPath = "/etc/rancher/k3s/k3s.yaml"
 	startTimeout   = 5 * time.Minute
 	poll           = 500 * time.Millisecond
@@ -99,6 +102,18 @@ type Cluster struct {
 	Name       string
 	Kubeconfig []byte
 	HostPort   int
+	// RegistryPort is the host port of the run's registry, 0 without one.
+	RegistryPort int
+}
+
+// Spec is the cluster to start.
+type Spec struct {
+	RunID string
+	// Image is the k3s server image; "" is the pinned one.
+	Image string
+	// Registry publishes a port for a registry in the cluster, and has k3s
+	// pull from it what was pushed to that port.
+	Registry bool
 }
 
 // Server is the API server's address from the host.
@@ -150,7 +165,8 @@ func Labels(runID string) map[string]string {
 // kubeconfig. Waiting for the API and a Ready node is the caller's. On an
 // error, what it created is left for Remove: Teardown always follows a
 // Provision.
-func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluster, error) {
+func Start(ctx context.Context, s Spec, logf func(string)) (*Cluster, error) {
+	runID, image := s.RunID, s.Image
 	if image == "" {
 		image = Image
 	}
@@ -174,11 +190,23 @@ func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluste
 	if err != nil {
 		return nil, err
 	}
+	regPort := 0
+	if s.Registry {
+		if regPort, err = freePort(ctx); err != nil {
+			return nil, err
+		}
+	}
 	logf(fmt.Sprintf("starting %s on network %s (%s), API on 127.0.0.1:%d", image, name, ip, port))
 
-	created, err := cli.ContainerCreate(ctx, createOptions(name, image, ip, port, labels))
+	created, err := cli.ContainerCreate(ctx, createOptions(name, image, ip, port, regPort, labels))
 	if err != nil {
 		return nil, fmt.Errorf("create k3s container: %w", err)
+	}
+	if regPort != 0 {
+		// k3s reads it once, when it starts.
+		if rerr := copyRegistries(ctx, cli, created.ID, regPort); rerr != nil {
+			return nil, rerr
+		}
 	}
 	// Attach before start, so there is no moment when k3s runs with nobody
 	// holding its stdin.
@@ -186,7 +214,7 @@ func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluste
 	if err != nil {
 		return nil, fmt.Errorf("attach to k3s's stdin: %w", err)
 	}
-	c := &Cluster{Stdin: &hijacked{r: att.HijackedResponse}, Name: name, IP: ip, HostPort: port}
+	c := &Cluster{Stdin: &hijacked{r: att.HijackedResponse}, Name: name, IP: ip, HostPort: port, RegistryPort: regPort}
 	if _, err = cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		c.Release()
 		return nil, fmt.Errorf("start k3s: %w", err)
@@ -198,14 +226,56 @@ func Start(ctx context.Context, runID, image string, logf func(string)) (*Cluste
 	return c, nil
 }
 
-// createOptions is the run's k3s container.
+// registries is k3s's registries.yaml: images pushed to hostPort on the
+// docker host are pulled from the registry on the node itself.
+func registries(hostPort int) string {
+	return fmt.Sprintf("mirrors:\n  \"127.0.0.1:%d\":\n    endpoint: [\"http://127.0.0.1:%d\"]\n", hostPort, registryPort)
+}
+
+// copyRegistries puts registries.yaml into the container id, not yet started.
+func copyRegistries(ctx context.Context, cli *client.Client, id string, hostPort int) error {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	body := registries(hostPort)
+	for _, h := range []*tar.Header{
+		{Name: "rancher/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "rancher/k3s/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "rancher/k3s/registries.yaml", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(body))},
+	} {
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(tw, body); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if _, err := cli.CopyToContainer(ctx, id, client.CopyToContainerOptions{
+		DestinationPath: "/etc", Content: &b,
+	}); err != nil {
+		return fmt.Errorf("copy registries.yaml into the k3s container: %w", err)
+	}
+	return nil
+}
+
+// createOptions is the run's k3s container; regPort is 0 without a registry.
 func createOptions(
 	name, image string,
 	ip netip.Addr,
-	port int,
+	port, regPort int,
 	labels map[string]string,
 ) client.ContainerCreateOptions {
+	loopback := netip.MustParseAddr("127.0.0.1")
 	p := network.MustParsePort(apiPort)
+	ports := network.PortMap{p: {{HostIP: loopback, HostPort: strconv.Itoa(port)}}}
+	exposed := network.PortSet{p: struct{}{}}
+	if regPort != 0 {
+		r := network.MustParsePort(strconv.Itoa(registryPort) + "/tcp")
+		ports[r] = []network.PortBinding{{HostIP: loopback, HostPort: strconv.Itoa(regPort)}}
+		exposed[r] = struct{}{}
+	}
 	return client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
@@ -220,18 +290,16 @@ func createOptions(
 			},
 			Env:          []string{"K3S_KUBECONFIG_MODE=600"},
 			Labels:       labels,
-			ExposedPorts: network.PortSet{p: struct{}{}},
+			ExposedPorts: exposed,
 			AttachStdin:  true,
 			OpenStdin:    true,
 			StdinOnce:    true,
 		},
 		HostConfig: &container.HostConfig{
-			Privileged: true,
-			AutoRemove: true,
-			Tmpfs:      map[string]string{"/run": "", "/var/run": ""},
-			PortBindings: network.PortMap{
-				p: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(port)}},
-			},
+			Privileged:   true,
+			AutoRemove:   true,
+			Tmpfs:        map[string]string{"/run": "", "/var/run": ""},
+			PortBindings: ports,
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
 			name: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: ip}},
@@ -393,6 +461,54 @@ func Remove(ctx context.Context, runID string) ([]string, error) {
 		removed = append(removed, "network "+n.Name)
 	}
 	return removed, errors.Join(errs...)
+}
+
+// RemoveImages untags the named images, and every image under prefix (""
+// matches none), and returns what it removed. A missing one is not an error.
+// Only a name is taken, so an image the user tagged too keeps that tag.
+func RemoveImages(ctx context.Context, names []string, prefix string) ([]string, error) {
+	if len(names) == 0 && prefix == "" {
+		return nil, nil
+	}
+	cli, err := newClient()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cli.Close() }() //nolint:errcheck // a docker client's Close fails only on an idle connection
+	list, err := cli.ImageList(ctx, client.ImageListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list images: %w", err)
+	}
+	var tags []string
+	for i := range list.Items {
+		tags = append(tags, list.Items[i].RepoTags...)
+	}
+	var removed []string
+	var errs []error
+	for _, tag := range runTags(tags, names, prefix) {
+		if _, rerr := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{PruneChildren: true}); rerr != nil &&
+			!cerrdefs.IsNotFound(rerr) {
+			errs = append(errs, fmt.Errorf("remove image %s: %w", tag, rerr))
+			continue
+		}
+		removed = append(removed, tag)
+	}
+	return removed, errors.Join(errs...)
+}
+
+// runTags picks the tags that are one of names, at any tag, or under prefix.
+func runTags(tags, names []string, prefix string) []string {
+	var out []string
+	for _, t := range tags {
+		repo := t
+		if i := strings.LastIndex(t, ":"); i > strings.LastIndex(t, "/") {
+			repo = t[:i]
+		}
+		if slices.Contains(names, repo) || (prefix != "" && strings.HasPrefix(t, prefix+"/")) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // waitGone waits until no container matches f.
