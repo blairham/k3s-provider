@@ -3,7 +3,7 @@ module github.com/blairham/k3s-provider
 go 1.27.5
 
 require (
-	github.com/blairham/chaos-lab v0.5.0
+	github.com/blairham/chaos-lab v0.6.0
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/containerd/errdefs v1.0.0
 	github.com/hashicorp/cli v1.1.7

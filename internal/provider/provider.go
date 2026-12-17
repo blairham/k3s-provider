@@ -9,7 +9,7 @@
 //
 // A run does not outlive its provider unless chaos-lab asked for that: the
 // container stops when this process exits (see package k3s), the process
-// tears its runs down when chaos-lab goes away (WatchParent, Abandon), and a
+// tears its runs down when chaos-lab goes away (Abandon), and a
 // run whose provider died anyway is swept by the next Provision, list or
 // teardown (Sweep). When chaos-lab shuts the provider down without tearing a
 // run down, which it does only for -keep, the run is kept (Shutdown).
@@ -118,7 +118,11 @@ type Provider struct {
 	life lifecycle
 }
 
-var _ sdk.Provider = (*Provider)(nil)
+var (
+	_ sdk.Provider = (*Provider)(nil)
+	// sdk.Serve calls Abandon only on a provider that satisfies this.
+	_ sdk.Abandoner = (*Provider)(nil)
+)
 
 // New returns a Provider with its state under $XDG_STATE_HOME (else
 // ~/.local/state)/k3s-provider and its cache under $XDG_CACHE_HOME (else the

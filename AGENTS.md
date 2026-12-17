@@ -63,9 +63,11 @@ the manifests its options name or the scenario's compose project, and answers wi
   the hijacked connection, so when the provider exits for any reason, SIGKILL included, the OS
   closes it, the daemon closes the container's stdin, k3s stops (about 2.4s through colima) and
   docker removes the container. Teardown force-removes first and closes the connection after.
-- **The provider dies with chaos-lab.** `command.Main` polls the parent pid; when it changes
-  (re-parented to init/launchd), `Provider.Abandon` cancels any Provision in flight and tears every
-  held run down, as chaos-lab would have, then exits.
+- **The provider dies with chaos-lab.** chaos-lab's SDK (v0.6.0 or later) watches the parent pid in
+  every plugin. When it changes (re-parented to init/launchd), the SDK cancels the calls in flight,
+  waits for them, calls `Provider.Abandon` (`provider.Abandoner`), which tears every held run down as
+  chaos-lab would have, and exits, all within 30s. Never add a second parent watch here: the one
+  that fires first would cut the other's teardown short.
 - **`-keep` needs no option.** chaos-lab arms Teardown before every Provision unless `-keep`, so
   a run still held when go-plugin's `Serve` returns (chaos-lab shut the provider down) is a kept
   run: `Provider.Shutdown` writes `keep` to the wrapper, which stops watching stdin, and marks the

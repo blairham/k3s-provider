@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
 
+	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 )
 
@@ -66,8 +68,9 @@ func TestShutdownKeepsWhatWasNotTornDown(t *testing.T) {
 		t.Fatalf("swept %v, %v", swept, err)
 	}
 	// And Abandon after Shutdown does nothing: the process is already ending.
-	if gone := p.Abandon(); len(gone) != 0 {
-		t.Errorf("Abandon after Shutdown tore down %v", gone)
+	removed := len(d.removed)
+	if p.Abandon(context.Background()); len(d.removed) != removed {
+		t.Errorf("Abandon after Shutdown tore down %v", d.removed[removed:])
 	}
 }
 
@@ -77,9 +80,7 @@ func TestAbandonTearsDownWhatItHolds(t *testing.T) {
 	d := &fakeDocker{}
 	p := newProvider(t, d, &fakeKube{})
 	provision(t, p, "chaos-a")
-	if gone := p.Abandon(); !reflect.DeepEqual(gone, []string{"chaos-a"}) {
-		t.Fatalf("tore down %v", gone)
-	}
+	p.Abandon(context.Background())
 	if !reflect.DeepEqual(d.removed, []string{"chaos-a"}) || d.stdin["chaos-a"].closed != 1 {
 		t.Errorf("removed %v, stdin closed %d", d.removed, d.stdin["chaos-a"].closed)
 	}
@@ -92,6 +93,68 @@ func TestAbandonTearsDownWhatItHolds(t *testing.T) {
 	}
 	if p.Shutdown() != nil {
 		t.Error("Shutdown after Abandon kept something")
+	}
+}
+
+// provisioning starts a Provision that gets as far as Chaos Mesh, with its
+// cluster up, and stays there until until(its context) returns. The channel
+// gets Provision's error.
+func provisioning(t *testing.T, p *Provider, runID string, until func(context.Context)) <-chan error {
+	t.Helper()
+	at, done := make(chan struct{}), make(chan error, 1)
+	p.InstallChaosMesh = func(ctx context.Context, _ chaosmesh.Cluster, _, _ string) error {
+		close(at)
+		until(ctx)
+		return context.Canceled
+	}
+	go func() {
+		_, err := p.Provision(context.Background(), &chaos.ProvisionRequest{RunId: runID}, &steps{})
+		done <- err
+	}()
+	select {
+	case <-at:
+	case err := <-done:
+		t.Fatalf("Provision ended early: %v", err)
+	}
+	return done
+}
+
+// chaos-lab killed mid-Provision: Abandon cancels it, and tears its cluster
+// down only once it has returned.
+func TestAbandonCancelsAProvisionInFlight(t *testing.T) {
+	sandbox(t)
+	d := &fakeDocker{}
+	p := newProvider(t, d, &fakeKube{})
+	removedWhileRunning := false
+	done := provisioning(t, p, "chaos-mid", func(ctx context.Context) {
+		<-ctx.Done()
+		removedWhileRunning = len(d.removed) > 0
+	})
+	p.Abandon(context.Background())
+	if err := <-done; err == nil {
+		t.Error("the Provision succeeded")
+	}
+	if removedWhileRunning || !reflect.DeepEqual(d.removed, []string{"chaos-mid"}) {
+		t.Errorf("removed %v (before Provision returned: %v)", d.removed, removedWhileRunning)
+	}
+}
+
+// Abandon has only the SDK's ctx: a Provision that does not return is not
+// waited for past it, and its run is torn down all the same.
+func TestAbandonEndsWithItsContext(t *testing.T) {
+	sandbox(t)
+	d := &fakeDocker{}
+	p := newProvider(t, d, &fakeKube{})
+	release := make(chan struct{})
+	done := provisioning(t, p, "chaos-stuck", func(context.Context) { <-release })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.Abandon(ctx)
+	removed := slices.Clone(d.removed)
+	close(release)
+	<-done
+	if !reflect.DeepEqual(removed, []string{"chaos-stuck"}) {
+		t.Errorf("removed %v", removed)
 	}
 }
 

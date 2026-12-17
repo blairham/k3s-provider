@@ -14,7 +14,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
 	sdk "github.com/blairham/chaos-lab/sdk/go/provider"
@@ -22,9 +21,6 @@ import (
 
 	"github.com/blairham/k3s-provider/internal/provider"
 )
-
-// parentPoll is how often the plugin checks that chaos-lab is still there.
-const parentPoll = 250 * time.Millisecond
 
 // Version is stamped via -ldflags at build time.
 var Version = "dev"
@@ -61,11 +57,8 @@ func Main(args []string) int {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		// chaos-lab killed: tear this process's runs down, as it would have.
-		go provider.WatchParent(parentPoll, func() {
-			p.Abandon()
-			os.Exit(0)
-		})
+		// chaos-lab killed: Serve calls p.Abandon, which tears this process's
+		// runs down as chaos-lab would have, and exits.
 		sdk.Serve(p)
 		// chaos-lab shut the provider down: what it did not tear down, it
 		// meant to keep.
