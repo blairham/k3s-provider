@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.0 (2026-12-17)
+
+
+### Added
+
+* a Prometheus in each run's k3s cluster, for container usage ([#10](https://github.com/blairham/k3s-provider/issues/10)) ([4ba764b](https://github.com/blairham/k3s-provider/commit/4ba764b74b8c3c2cd4e4f70fd46b5a9e6d6deb4b)), closes [#9](https://github.com/blairham/k3s-provider/issues/9)
+* a run's cluster stops when chaos-lab or the provider is killed, and `chaos-lab -keep` keeps it ([47f4a08](https://github.com/blairham/k3s-provider/commit/47f4a087bfce6942dcf4c15540096251d1e414b6))
+* deploy a scenario's compose files and declared environment ([#13](https://github.com/blairham/k3s-provider/issues/13)) ([3e16cd1](https://github.com/blairham/k3s-provider/commit/3e16cd1c930952b7b20472e12ae5af5f645833e5)), closes [#4](https://github.com/blairham/k3s-provider/issues/4)
+* install a pinned Chaos Mesh in each run's k3s cluster ([#8](https://github.com/blairham/k3s-provider/issues/8)) ([4955bf7](https://github.com/blairham/k3s-provider/commit/4955bf77490b797b0afae7a01e4e72a7b694a733)), closes [#2](https://github.com/blairham/k3s-provider/issues/2)
+* k3s-provider, Kubernetes in one container for chaos-lab's container mode ([f5120f8](https://github.com/blairham/k3s-provider/commit/f5120f82c3a8a2989ced04e1f90b9b7bb45201fd))
+* kind-aws's RDS, ElastiCache and MSK stand-ins in a run's cluster ([#12](https://github.com/blairham/k3s-provider/issues/12)) ([9590c27](https://github.com/blairham/k3s-provider/commit/9590c270bc6630429c30ff284313101f0a5ecbb0)), closes [#3](https://github.com/blairham/k3s-provider/issues/3)
+
+## Changelog
+
 All notable changes to k3s-provider are recorded here. A release's notes are its section here.
 release-please writes every section, the first (0.0.0) included, from the Conventional Commit
 titles of the pull requests it carries (see CONTRIBUTING.md); edit a title, not this file.
