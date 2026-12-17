@@ -1,0 +1,23 @@
+# The trivial deployment the end-to-end test runs HardKillRecovery against:
+# two nginx replicas, ready on / at port 80. A Deployment, because there is no
+# Chaos Mesh yet and chaos-lab's hard kill is then a grace-0 delete, which only
+# a controller recovers from.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          ports: [{containerPort: 80}]
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 2

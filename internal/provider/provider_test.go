@@ -1,0 +1,325 @@
+// SPDX-FileCopyrightText: 2026 Blair Hamilton
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blairham/chaos-lab/pkg/chaos"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/blairham/k3s-provider/internal/k3s"
+)
+
+// k3sKubeconfig is the shape k3s writes to /etc/rancher/k3s/k3s.yaml.
+const k3sKubeconfig = `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: Q0E=
+    server: https://127.0.0.1:6443
+  name: default
+contexts:
+- context:
+    cluster: default
+    user: default
+  name: default
+current-context: default
+users:
+- name: default
+  user:
+    client-certificate-data: Q0VSVA==
+    client-key-data: S0VZ
+`
+
+// The user's kubeconfig before a run: a context of their own, current.
+const userKubeconfig = `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://example.invalid
+  name: mine
+contexts:
+- context:
+    cluster: mine
+    user: mine
+  name: mine
+current-context: mine
+users:
+- name: mine
+  user:
+    token: t
+`
+
+type fakeDocker struct {
+	startErr error
+	started  []string
+	removed  []string
+}
+
+func (f *fakeDocker) Start(_ context.Context, runID, _ string, _ func(string)) (*k3s.Cluster, error) {
+	f.started = append(f.started, runID)
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	return &k3s.Cluster{Name: k3s.Name(runID), HostPort: 41234, Kubeconfig: []byte(k3sKubeconfig)}, nil
+}
+
+func (f *fakeDocker) Remove(_ context.Context, runID string) ([]string, error) {
+	f.removed = append(f.removed, runID)
+	return []string{"container " + k3s.Name(runID)}, nil
+}
+
+type fakeKube struct {
+	ns      string
+	host    string
+	applied []*unstructured.Unstructured
+}
+
+func (f *fakeKube) WaitAPI(context.Context, time.Duration) error { return nil }
+
+func (f *fakeKube) EnsureNamespace(_ context.Context, ns string, _ time.Duration) error {
+	f.ns = ns
+	return nil
+}
+
+func (f *fakeKube) Apply(_ context.Context, _ string, objs []*unstructured.Unstructured) error {
+	f.applied = append(f.applied, objs...)
+	return nil
+}
+
+func (f *fakeKube) WaitWorkloads(context.Context, string, time.Duration) error { return nil }
+
+type steps struct{ lines []string }
+
+func (s *steps) Step(t string)      { s.lines = append(s.lines, t) }
+func (s *steps) Log(_, line string) { s.lines = append(s.lines, line) }
+
+// sandbox points every user path at a temp dir, so a test never touches the
+// real kubeconfig or state, and returns the kubeconfig path.
+func sandbox(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	kc := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(kc, []byte(userKubeconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kc)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	return kc
+}
+
+func newProvider(t *testing.T, d *fakeDocker, k *fakeKube) *Provider {
+	t.Helper()
+	p, err := New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Docker = d
+	p.Kube = func(rc *rest.Config) (Kube, error) {
+		k.host = rc.Host
+		return k, nil
+	}
+	return p
+}
+
+const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec: {containers: [{name: web, image: nginx}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: web}, ports: [{port: 80}]}
+`
+
+func TestProvisionDescribesTheRunAndKeepsTheCurrentContext(t *testing.T) {
+	kcPath := sandbox(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "web.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, k := &fakeDocker{}, &fakeKube{}
+	p := newProvider(t, d, k)
+
+	env, err := p.Provision(context.Background(), &chaos.ProvisionRequest{
+		RunId:   "chaos-abc",
+		WorkDir: dir,
+		Options: map[string]string{
+			"manifest":       "web.yaml",
+			"component.web":  "app=web",
+			"workload.web":   "Deployment/web",
+			"http-port.web":  "80",
+			"ready-path.web": "/",
+		},
+	}, &steps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.GetKubeContext() != "k3s-provider-chaos-abc" || env.GetNamespace() != "chaos-abc" {
+		t.Errorf("context %q namespace %q", env.GetKubeContext(), env.GetNamespace())
+	}
+	web := env.GetComponents()["web"]
+	if !reflect.DeepEqual(web.GetSelector(), map[string]string{"app": "web"}) ||
+		web.GetWorkloadKind() != "Deployment" || web.GetWorkloadName() != "web" ||
+		web.GetHttpPort() != 80 || web.GetReadyPath() != "/" {
+		t.Errorf("web = %v", web)
+	}
+	if k.ns != "chaos-abc" || len(k.applied) != 2 || k.host != "https://127.0.0.1:41234" {
+		t.Errorf("namespace %q, applied %d, host %q", k.ns, len(k.applied), k.host)
+	}
+
+	// The run's own kubeconfig, which the descriptor names.
+	own, err := clientcmd.LoadFromFile(env.GetKubeconfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.CurrentContext != "k3s-provider-chaos-abc" ||
+		own.Clusters["k3s-provider-chaos-abc"].Server != "https://127.0.0.1:41234" {
+		t.Errorf("run kubeconfig: current %q, clusters %v", own.CurrentContext, own.Clusters)
+	}
+	if fi, _ := os.Stat(env.GetKubeconfig()); fi.Mode().Perm() != 0o600 {
+		t.Errorf("run kubeconfig mode %v, want 0600", fi.Mode().Perm())
+	}
+
+	// The user's: the context added, the current one untouched.
+	user, err := clientcmd.LoadFromFile(kcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.CurrentContext != "mine" || user.Contexts["k3s-provider-chaos-abc"] == nil || user.Contexts["mine"] == nil {
+		t.Errorf("user kubeconfig: current %q, contexts %v", user.CurrentContext, user.Contexts)
+	}
+
+	// Teardown takes out exactly what Provision put in, and again is a no-op.
+	for i := range 2 {
+		if terr := p.Teardown(context.Background(), &chaos.TeardownRequest{RunId: "chaos-abc"}, &steps{}); terr != nil {
+			t.Fatalf("teardown %d: %v", i+1, terr)
+		}
+	}
+	after, err := clientcmd.LoadFromFile(kcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CurrentContext != "mine" || len(after.Contexts) != 1 || len(after.Clusters) != 1 ||
+		len(after.AuthInfos) != 1 {
+		t.Errorf("after teardown: current %q, contexts %v, clusters %v, users %v",
+			after.CurrentContext, after.Contexts, after.Clusters, after.AuthInfos)
+	}
+	if !reflect.DeepEqual(d.removed, []string{"chaos-abc", "chaos-abc"}) {
+		t.Errorf("removed %v", d.removed)
+	}
+	runs, _ := os.ReadDir(filepath.Join(p.StateDir, "runs"))
+	if len(runs) != 0 {
+		t.Errorf("state left behind: %v", runs)
+	}
+}
+
+// Teardown follows every Provision, failed ones included.
+func TestTeardownAfterAFailedStart(t *testing.T) {
+	kcPath := sandbox(t)
+	before, _ := os.ReadFile(kcPath) //nolint:gosec // the test's own file
+	d := &fakeDocker{startErr: errors.New("no docker")}
+	p := newProvider(t, d, &fakeKube{})
+	if _, err := p.Provision(context.Background(), &chaos.ProvisionRequest{RunId: "chaos-x"}, &steps{}); err == nil {
+		t.Fatal("want the start error")
+	}
+	if _, err := os.Stat(p.recordPath("chaos-x")); err != nil {
+		t.Fatalf("no record before the start: %v", err)
+	}
+	if err := p.Teardown(context.Background(), &chaos.TeardownRequest{RunId: "chaos-x"}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.removed) != 1 {
+		t.Errorf("removed %v, want the run's label swept", d.removed)
+	}
+	after, _ := os.ReadFile(kcPath) //nolint:gosec // the test's own file
+	if string(after) != string(before) {
+		t.Errorf("the user's kubeconfig changed:\n%s", after)
+	}
+}
+
+// Teardown with nothing ever provisioned is a no-op, and touches no kubeconfig.
+func TestTeardownOfNothing(t *testing.T) {
+	kcPath := sandbox(t)
+	before, _ := os.ReadFile(kcPath) //nolint:gosec // the test's own file
+	p := newProvider(t, &fakeDocker{}, &fakeKube{})
+	if err := p.Teardown(context.Background(), &chaos.TeardownRequest{RunId: "chaos-none"}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(kcPath) //nolint:gosec // the test's own file
+	if string(after) != string(before) {
+		t.Errorf("the user's kubeconfig changed:\n%s", after)
+	}
+}
+
+func TestProvisionRefusesBeforeStartingAnything(t *testing.T) {
+	cases := map[string]*chaos.ProvisionRequest{
+		"a bad run id":        {RunId: "../x"},
+		"an unknown option":   {RunId: "chaos-a", Options: map[string]string{"nope": "1"}},
+		"a missing manifest":  {RunId: "chaos-a", Options: map[string]string{"manifest": "/does/not/exist.yaml"}},
+		"environment files":   {RunId: "chaos-a", EnvironmentFiles: []string{"/x/compose.yaml"}},
+		"a declared rig":      {RunId: "chaos-a", Rig: &chaos.RigSpec{Components: []string{"web"}}},
+		"a knob for no thing": {RunId: "chaos-a", Options: map[string]string{"http-port.web": "80"}},
+		"a bad workload": {
+			RunId:   "chaos-a",
+			Options: map[string]string{"component.web": "app=web", "workload.web": "Pod/web"},
+		},
+		"a selector of no key": {RunId: "chaos-a", Options: map[string]string{"component.web": "web"}},
+	}
+	for name, req := range cases {
+		sandbox(t)
+		d := &fakeDocker{}
+		p := newProvider(t, d, &fakeKube{})
+		_, err := p.Provision(context.Background(), req, &steps{})
+		if c := status.Code(err); c != codes.InvalidArgument && c != codes.Unimplemented {
+			t.Errorf("%s: err %v, want InvalidArgument or Unimplemented", name, err)
+		}
+		if len(d.started) != 0 {
+			t.Errorf("%s: started a cluster", name)
+		}
+	}
+}
+
+func TestReaperOffIsForwardedToTestcontainers(t *testing.T) {
+	sandbox(t)
+	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "")
+	p := newProvider(t, &fakeDocker{}, &fakeKube{})
+	if _, err := p.Provision(context.Background(), &chaos.ProvisionRequest{
+		RunId: "chaos-k", Options: map[string]string{"reaper": "false"},
+	}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	if v := os.Getenv("TESTCONTAINERS_RYUK_DISABLED"); v != "true" {
+		t.Errorf("TESTCONTAINERS_RYUK_DISABLED = %q", v)
+	}
+}
+
+func TestInfo(t *testing.T) {
+	p := &Provider{Version: "v"}
+	i, err := p.Info(context.Background())
+	if err != nil || i.GetName() != "k3s" || !i.GetCanProvision() || i.GetCanAttach() {
+		t.Fatalf("info %v, %v", i, err)
+	}
+	if _, err := p.Attach(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Errorf("attach: %v", err)
+	}
+}

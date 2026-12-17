@@ -1,0 +1,23 @@
+name: Feature request
+description: Something k3s-provider should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like k3s-provider to do?
+      description: The problem first, then the change you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - environments (what Provision deploys)
+        - a capability chaos-lab scenarios need
+        - Chaos Mesh or other add-ons
+        - provider options
+        - something else
+    validations:
+      required: true

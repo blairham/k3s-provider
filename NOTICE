@@ -1,0 +1,6 @@
+k3s-provider: a chaos-lab provider that runs Kubernetes in one container with k3s
+Copyright 2026 Blair Hamilton
+
+This product is licensed under the Apache License, Version 2.0.
+You may obtain a copy of the License in the LICENSE file, or at
+http://www.apache.org/licenses/LICENSE-2.0

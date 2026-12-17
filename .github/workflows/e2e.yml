@@ -1,0 +1,90 @@
+name: E2E
+
+# `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery in
+# container mode, twice, each from no cluster back to no cluster. It is the
+# only run of the provider against a real k3s container in CI, and the only
+# one on amd64 (developers run it on arm64).
+#
+# Its own workflow rather than a job in ci.yml: that file only calls the shared
+# go-ci.yml, and this takes far longer than the checks there.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly: the runner image, docker and the images the scenarios pull all
+    # move without a commit here.
+    - cron: '41 6 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: HardKillRecovery on k3s (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: k3s-provider
+          persist-credentials: false
+
+      # The chaos-lab go.mod requires, so the host and the SDK are one version.
+      - name: Read the chaos-lab version
+        id: chaos-lab
+        working-directory: k3s-provider
+        run: |
+          set -euo pipefail
+          version="$(awk '$1 == "github.com/blairham/chaos-lab" {print $2}' go.mod)"
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::go.mod must require chaos-lab at a released tag; it has '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: blairham/chaos-lab
+          ref: ${{ steps.chaos-lab.outputs.version }}
+          path: chaos-lab
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: k3s-provider/go.mod
+          cache-dependency-path: |
+            k3s-provider/go.sum
+            chaos-lab/go.sum
+
+      - name: Show the host
+        run: |
+          set -euo pipefail
+          uname -m
+          docker info --format '{{.Architecture}} docker {{.ServerVersion}}'
+
+      - name: Build chaos-lab and its example scenarios
+        working-directory: chaos-lab
+        run: make build examples
+
+      # The test skips when its inputs are unset, and a skip exits 0: require
+      # the pass line, so a run that tested nothing fails.
+      - name: Run the scenario twice
+        working-directory: k3s-provider
+        run: |
+          set -euo pipefail
+          make e2e CHAOS_LAB_ROOT=../chaos-lab 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          grep -q '^--- PASS: TestNothingToNothing ' "$RUNNER_TEMP/e2e.log"
+
+      - name: Show what is left when it fails
+        if: failure()
+        run: |
+          df -h /
+          docker ps -a
+          docker network ls
+          docker volume ls

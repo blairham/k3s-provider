@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/blairham/k3s-provider/security/advisories/new
+    about: Privately, please -- especially the provider touching a cluster, context or project a run did not name.

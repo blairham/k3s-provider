@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Blair Hamilton
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Option keys (chaos-lab's -provider-opt key=value). Unknown keys are an
+// error, so a typo never silently does nothing.
+const (
+	optImage     = "image"      // the k3s server image
+	optManifest  = "manifest"   // manifests to apply into the run's namespace, comma-separated
+	optReaper    = "reaper"     // testcontainers' reaper: true (default) or false, for chaos-lab -keep
+	prefSelector = "component." // component.<name>=<key>=<value>[,<key>=<value>...]
+	prefWorkload = "workload."  // workload.<name>=Deployment/<name> or StatefulSet/<name>
+	prefHTTPPort = "http-port." // http-port.<name>=8080
+	prefReady    = "ready-path."
+	prefCtr      = "container."
+)
+
+// component is what the options say about one component.
+type component struct {
+	selector                   map[string]string
+	workloadKind, workloadName string
+	readyPath, container       string
+	httpPort                   int32
+}
+
+// options are a run's parsed provider options.
+type options struct {
+	components map[string]*component
+	image      string
+	manifests  []string
+	reaper     bool
+}
+
+// parseOptions reads opts. Relative paths are resolved against base.
+func parseOptions(opts map[string]string, base string) (options, error) {
+	o := options{reaper: true, components: map[string]*component{}}
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		keys = append(keys, k)
+	}
+	// component.<name> first, so the per-component keys find their component.
+	sort.Slice(keys, func(i, j int) bool {
+		si, sj := strings.HasPrefix(keys[i], prefSelector), strings.HasPrefix(keys[j], prefSelector)
+		if si != sj {
+			return si
+		}
+		return keys[i] < keys[j]
+	})
+	for _, k := range keys {
+		if err := o.set(k, opts[k], base); err != nil {
+			return o, err
+		}
+	}
+	return o, nil
+}
+
+// set applies one option.
+func (o *options) set(k, v, base string) error {
+	switch k {
+	case optImage:
+		o.image = v
+	case optManifest:
+		for f := range strings.SplitSeq(v, ",") {
+			if f = strings.TrimSpace(f); f == "" {
+				continue
+			}
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(base, f)
+			}
+			o.manifests = append(o.manifests, f)
+		}
+	case optReaper:
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("provider option %s=%q: want true or false", k, v)
+		}
+		o.reaper = b
+	default:
+		return o.setPerComponent(k, v)
+	}
+	return nil
+}
+
+// setPerComponent applies component.<name> and the keys that refine it.
+func (o *options) setPerComponent(k, v string) error {
+	if name, ok := strings.CutPrefix(k, prefSelector); ok && name != "" {
+		sel, err := parseSelector(v)
+		if err != nil {
+			return fmt.Errorf("provider option %s=%q: %w", k, v, err)
+		}
+		o.components[name] = &component{selector: sel}
+		return nil
+	}
+	for _, pref := range []string{prefWorkload, prefHTTPPort, prefReady, prefCtr} {
+		name, ok := strings.CutPrefix(k, pref)
+		if !ok || name == "" {
+			continue
+		}
+		c := o.components[name]
+		if c == nil {
+			return fmt.Errorf("provider option %s: no %s%s=<selector> names that component", k, prefSelector, name)
+		}
+		return c.set(pref, k, v)
+	}
+	return fmt.Errorf("unknown provider option %q (known: %s)", k, strings.Join(knownOptions, ", "))
+}
+
+func (c *component) set(pref, k, v string) error {
+	switch pref {
+	case prefWorkload:
+		kind, name, ok := strings.Cut(v, "/")
+		if !ok || name == "" || (kind != "Deployment" && kind != "StatefulSet") {
+			return fmt.Errorf("provider option %s=%q: want Deployment/<name> or StatefulSet/<name>", k, v)
+		}
+		c.workloadKind, c.workloadName = kind, name
+	case prefHTTPPort:
+		n, err := strconv.ParseInt(v, 10, 32)
+		if err != nil || n <= 0 || n > 65535 {
+			return fmt.Errorf("provider option %s=%q: want a port number", k, v)
+		}
+		c.httpPort = int32(n)
+	case prefReady:
+		c.readyPath = v
+	case prefCtr:
+		c.container = v
+	}
+	return nil
+}
+
+// parseSelector reads key=value[,key=value...].
+func parseSelector(s string) (map[string]string, error) {
+	sel := map[string]string{}
+	for kv := range strings.SplitSeq(s, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("want a pod label selector, key=value[,key=value...]")
+		}
+		sel[k] = v
+	}
+	return sel, nil
+}
+
+var knownOptions = []string{
+	optImage, optManifest, optReaper,
+	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
+}
