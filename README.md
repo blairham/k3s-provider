@@ -118,9 +118,12 @@ cluster's memory (one controller, the daemon and its DNS server).
 ## Install
 
 ```sh
-brew install blairham/tap/k3s-provider   # a bottle; --build-from-source works too
+brew install blairham/tap/chaos-lab blairham/tap/k3s-provider   # bottles; --build-from-source works too
 make install          # or from a checkout, into $(go env GOPATH)/bin
 ```
+
+Compose projects (a scenario's own environment, or `file`) also need `blairham/tap/kind-compose`, and
+`services` needs `blairham/tap/kind-aws`.
 
 chaos-lab finds `k3s-provider` on `PATH`. It needs a docker daemon: the one `DOCKER_HOST` names,
 else the docker CLI's current context (colima, OrbStack, Rancher Desktop, Docker Desktop). Releases

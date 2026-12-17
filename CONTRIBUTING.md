@@ -50,7 +50,7 @@ sublicensing, and you affirm the work is your own -- including that no employer 
   **New functionality comes with tests in the same pull request.** A bug fix comes with the test
   that would have caught it. Wait for a state, never for an interval.
 - A change to Provision or Teardown is also run through `make e2e` (a real k3s container per run,
-  about a minute), and the pull request says what it showed.
+  about ten minutes), and the pull request says what it showed.
 
 ## Releases
 
