@@ -8,7 +8,7 @@
   `--privileged` to run Kubernetes inside docker. The container, its docker network and its
   anonymous volumes carry the run id as a label, and Teardown removes exactly those. Its API server
   listens on `127.0.0.1` only.
-- **No container but k3s, and nothing else holds the docker socket.** k3s's entrypoint is a
+- **No container but k3s, and the docker socket is never mounted into it.** k3s's entrypoint is a
   `/bin/sh` wrapper (the image's busybox) that stops k3s when its stdin closes; the provider holds
   that stdin open for the run, so the cluster stops when the provider exits. Containers and
   networks are labeled with the owning provider's pid and host name, which is how a later run
@@ -17,10 +17,18 @@
   context, all named `k3s-provider-<run id>`, go into the kubeconfig `$KUBECONFIG` (else
   `~/.kube/config`) names, under kubectl's lock; the current context is never changed, and a name
   that already exists is refused rather than overwritten. Nothing else in the file is touched.
-- **It applies only what you name** (`-provider-opt manifest=...`), and only into the run's own
-  cluster.
-- **Its own state** (one record and one kubeconfig per run, mode 0600) lives under
-  `$XDG_STATE_HOME/k3s-provider`, never in docker's or kubectl's own configuration. It reads the
+- **It installs only into the run's own cluster.** Into it go a pinned Chaos Mesh (with its privileged
+  daemon) and Prometheus, unless the options turn them off, and what you or the scenario name: manifests,
+  a compose project, and kind-aws's stand-ins. The Chaos Mesh chart is downloaded from
+  `charts.chaos-mesh.org`.
+- **It runs two other CLIs, when a run asks for them.** `kind-compose` deploys compose projects, which
+  builds their images on your docker daemon, and `kind-aws services install` installs the stand-ins; both
+  are given the run's own kubeconfig. Built images are pushed only to a registry inside the run's cluster,
+  published on `127.0.0.1`; one whose `image:` names another registry is refused. Teardown removes the
+  images built for the run, except a tag the project's own `image:` gives.
+- **Its own state** (a record, a kubeconfig and any compose file it wrote per run, mode 0600) lives under
+  `$XDG_STATE_HOME/k3s-provider`, and Helm's chart cache under `$XDG_CACHE_HOME/k3s-provider`, never in
+  docker's, kubectl's or Helm's own configuration. It reads the
   docker CLI's current context to find the daemon, and never writes it.
 
 ## Supported versions
