@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
+	"github.com/blairham/kind-compose-provider/pkg/chaosmesh"
 
-	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 )
 
@@ -102,7 +102,7 @@ func TestAbandonTearsDownWhatItHolds(t *testing.T) {
 func provisioning(t *testing.T, p *Provider, runID string, until func(context.Context)) <-chan error {
 	t.Helper()
 	at, done := make(chan struct{}), make(chan error, 1)
-	p.InstallChaosMesh = func(ctx context.Context, _ chaosmesh.Cluster, _, _ string) error {
+	p.InstallChaosMesh = func(ctx context.Context, _ chaosmesh.Cluster, _ chaosmesh.Options) error {
 		close(at)
 		until(ctx)
 		return context.Canceled

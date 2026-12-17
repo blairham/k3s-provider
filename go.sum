@@ -36,6 +36,8 @@ github.com/bgentry/speakeasy v0.1.0 h1:ByYyxL9InA1OWqxJqqp2A5pYHUrCiAL6K3J+LKSsQ
 github.com/bgentry/speakeasy v0.1.0/go.mod h1:+zsyZBPWlz7T6j88CTgSN5bM796AkVf0kBD4zp0CCIs=
 github.com/blairham/chaos-lab v0.6.0 h1:DdOaBqSkXD6KvFRFhl5Ax4xzivnquVC8BlfQdaT0bxc=
 github.com/blairham/chaos-lab v0.6.0/go.mod h1:VkFQORdmy2G10EjBa3G/cfmb1Fm0kRnHDjxcKYS5Sks=
+github.com/blairham/kind-compose-provider v0.5.1-0.20261217233616-fe6ddeca9d35 h1:dPM10JpDWVk17JUOHMFvBEqQeIFidxJnUQKgEXVabNo=
+github.com/blairham/kind-compose-provider v0.5.1-0.20261217233616-fe6ddeca9d35/go.mod h1:3YmWv0czuf5CiRIedYj7f5yoDdjaLerOktaDAtujImw=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
 github.com/bshuster-repo/logrus-logstash-hook v1.1.0 h1:o2FzZifLg+z/DN1OFmzTWzZZx/roaqt8IPZCIVco8r4=

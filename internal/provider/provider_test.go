@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
+	"github.com/blairham/kind-compose-provider/pkg/chaosmesh"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -24,7 +25,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 )
 
@@ -192,8 +192,8 @@ func newProvider(t *testing.T, d *fakeDocker, k *fakeKube) *Provider {
 		k.host = rc.Host
 		return k, nil
 	}
-	p.InstallChaosMesh = func(_ context.Context, c chaosmesh.Cluster, version, cacheDir string) error {
-		k.chaosMesh = append(k.chaosMesh, c.Context+" "+version+" "+filepath.Base(filepath.Dir(cacheDir)))
+	p.InstallChaosMesh = func(_ context.Context, c chaosmesh.Cluster, o chaosmesh.Options) error {
+		k.chaosMesh = append(k.chaosMesh, c.Context+" "+o.Version+" "+filepath.Base(filepath.Dir(o.CacheDir)))
 		return k.chaosMeshErr
 	}
 	return p
