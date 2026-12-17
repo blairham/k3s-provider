@@ -39,10 +39,15 @@ users:
 
 var runIDRe = regexp.MustCompile(`tearing down environment (chaos-[a-z0-9]+)`)
 
+// inPlace is chaos-lab's evidence that the hard kill went through Chaos Mesh:
+// a container kill restarts the pods in place, where the grace-0 delete
+// chaos-lab falls back to without it replaces them.
+var inPlace = regexp.MustCompile(`kill evidence: [1-9][0-9]* restarted in place, 0 replaced`)
+
 // TestNothingToNothing runs chaos-lab's HardKillRecovery in container mode
-// twice, each against a k3s cluster of its own, and checks that each run
-// passed and left nothing: no container, network or volume, no context, no
-// state.
+// twice, each against a k3s cluster of its own with Chaos Mesh in it, and
+// checks that each run passed, killed through Chaos Mesh, and left nothing: no
+// container, network or volume, no context, no state.
 func TestNothingToNothing(t *testing.T) {
 	root, provider := os.Getenv("E2E_CHAOS_LAB_ROOT"), os.Getenv("E2E_PROVIDER")
 	if root == "" || provider == "" {
@@ -55,6 +60,7 @@ func TestNothingToNothing(t *testing.T) {
 	}
 	t.Setenv("KUBECONFIG", kc)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 
 	// chaos-lab finds the provider as k3s-provider on PATH.
 	bin := filepath.Join(dir, "bin")
@@ -95,6 +101,9 @@ modes:
 			t.Fatalf("run %d: no run id in the output", i+1)
 		}
 		runs = append(runs, m[1])
+		if !inPlace.MatchString(out) {
+			t.Errorf("run %d (%s): the pods were not restarted in place, so the kill did not go through Chaos Mesh", i+1, m[1])
+		}
 		if left := leftovers(t, m[1], kc, volumesBefore); len(left) > 0 {
 			t.Errorf("run %d (%s) left: %s", i+1, m[1], strings.Join(left, "; "))
 		}

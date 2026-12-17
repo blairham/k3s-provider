@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/blairham/chaos-lab/pkg/chaos"
 	sdk "github.com/blairham/chaos-lab/sdk/go/provider"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 	"github.com/blairham/k3s-provider/internal/kube"
 	"github.com/blairham/k3s-provider/internal/kubeconfig"
@@ -80,9 +82,13 @@ type Provider struct {
 	Docker Docker
 	// Kube reaches a cluster; nil uses client-go.
 	Kube func(*rest.Config) (Kube, error)
-	// StateDir holds each run's record and kubeconfig.
-	StateDir string
-	Version  string
+	// InstallChaosMesh installs Chaos Mesh into a run's cluster; nil uses
+	// Helm's Go SDK.
+	InstallChaosMesh func(ctx context.Context, c chaosmesh.Cluster, version, cacheDir string) error
+	// StateDir holds each run's record and kubeconfig; CacheDir holds Helm's
+	// chart cache, shared by every run.
+	StateDir, CacheDir string
+	Version            string
 
 	life lifecycle
 }
@@ -90,13 +96,20 @@ type Provider struct {
 var _ sdk.Provider = (*Provider)(nil)
 
 // New returns a Provider with its state under $XDG_STATE_HOME (else
-// ~/.local/state)/k3s-provider.
+// ~/.local/state)/k3s-provider and its cache under $XDG_CACHE_HOME (else the
+// platform's user cache dir)/k3s-provider.
 func New(version string) (*Provider, error) {
 	dir, err := StateDir()
 	if err != nil {
 		return nil, err
 	}
-	return &Provider{StateDir: dir, Version: version}, nil
+	cache := os.Getenv("XDG_CACHE_HOME")
+	if cache == "" {
+		if cache, err = os.UserCacheDir(); err != nil {
+			return nil, err
+		}
+	}
+	return &Provider{StateDir: dir, CacheDir: filepath.Join(cache, "k3s-provider"), Version: version}, nil
 }
 
 // StateDir is where the provider keeps its run records.
@@ -130,10 +143,14 @@ func (p *Provider) kube(rc *rest.Config) (Kube, error) {
 	return c, nil
 }
 
-// Info implements provider.Provider. Nothing beyond what chaos-lab does on
-// any cluster: no Chaos Mesh and no Prometheus yet.
+// Info implements provider.Provider. chaos-mesh is promised because every
+// run's cluster gets it unless chaos-mesh=false; Info sees no options, so it
+// is a promise: chaos-lab's target detects what is really there.
 func (p *Provider) Info(context.Context) (*sdk.Info, error) {
-	return &sdk.Info{Name: Name, Version: p.Version, CanProvision: true}, nil
+	return &sdk.Info{
+		Name: Name, Version: p.Version, CanProvision: true,
+		CapabilityNames: []string{chaos.CapChaosMesh},
+	}, nil
 }
 
 // Attach implements provider.Provider: every k3s environment is a run's own.
@@ -166,7 +183,7 @@ func (p *Provider) Provision(
 	if err != nil {
 		return nil, err
 	}
-	if derr := p.deploy(ctx, cfg, runID, objs, pr); derr != nil {
+	if derr := p.deploy(ctx, cfg, runID, objs, o, pr); derr != nil {
 		return nil, derr
 	}
 	name := k3s.Name(runID)
@@ -239,10 +256,11 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 	return cfg, nil
 }
 
-// deploy waits for the cluster, makes the run's namespace and applies objs
-// into it.
+// deploy waits for the cluster, makes the run's namespace, installs Chaos
+// Mesh unless the options say not to, and applies objs into the namespace.
 func (p *Provider) deploy(
-	ctx context.Context, cfg *api.Config, runID string, objs []*unstructured.Unstructured, pr sdk.Progress,
+	ctx context.Context, cfg *api.Config, runID string, objs []*unstructured.Unstructured, o options,
+	pr sdk.Progress,
 ) error {
 	rc, err := clientcmd.NewDefaultClientConfig(*cfg, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
@@ -258,6 +276,11 @@ func (p *Provider) deploy(
 	if nerr := kc.EnsureNamespace(ctx, runID, apiTimeout); nerr != nil {
 		return nerr
 	}
+	if o.chaosMesh {
+		if cerr := p.chaosMesh(ctx, runID, o.chaosMeshVer, pr); cerr != nil {
+			return cerr
+		}
+	}
 	if len(objs) == 0 {
 		return nil
 	}
@@ -266,6 +289,26 @@ func (p *Provider) deploy(
 		return aerr
 	}
 	return kc.WaitWorkloads(ctx, runID, workloadTimeout)
+}
+
+// chaosMesh installs the pinned Chaos Mesh, or version, into the run's
+// cluster through the run's own kubeconfig.
+func (p *Provider) chaosMesh(ctx context.Context, runID, version string, pr sdk.Progress) error {
+	if version == "" {
+		version = chaosmesh.DefaultVersion
+	}
+	install := p.InstallChaosMesh
+	if install == nil {
+		install = chaosmesh.Install
+	}
+	pr.Step("installing Chaos Mesh " + version)
+	start := time.Now()
+	c := chaosmesh.Cluster{Kubeconfig: p.kubeconfigPath(runID), Context: k3s.Name(runID)}
+	if err := install(ctx, c, version, filepath.Join(p.CacheDir, "helm")); err != nil {
+		return err
+	}
+	pr.Step(fmt.Sprintf("Chaos Mesh %s ready in %s", version, time.Since(start).Round(time.Second)))
+	return nil
 }
 
 // describe is the environment chaos-lab gets.
