@@ -46,7 +46,9 @@ var inPlace = regexp.MustCompile(`kill evidence: [1-9][0-9]* restarted in place,
 
 // TestNothingToNothing runs chaos-lab's HardKillRecovery twice, and its
 // CPUStressStaysReady, RedisRoundTrip and KafkaRoundTrip (the last two against
-// kind-aws's ElastiCache and MSK stand-ins) in container mode, each against a k3s cluster of
+// kind-aws's ElastiCache and MSK stand-ins), DeclaredEnvironmentRecovery, and
+// HardKillRecovery against a compose project whose image is built for the run,
+// in container mode, each against a k3s cluster of
 // its own with Chaos Mesh and Prometheus in it, and checks that each run
 // passed (a skip is not a pass), killed through Chaos Mesh, and left nothing:
 // no container, network or volume, no context, no state.
@@ -55,8 +57,10 @@ func TestNothingToNothing(t *testing.T) {
 	if root == "" || provider == "" {
 		t.Skip("E2E_CHAOS_LAB_ROOT and E2E_PROVIDER are unset; run `make e2e`")
 	}
-	if _, err := exec.LookPath("kind-aws"); err != nil {
-		t.Fatalf("the Redis and Kafka scenarios need kind-aws on PATH: %v", err)
+	for _, bin := range []string{"kind-aws", "kind-compose"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Fatalf("the scenarios need %s on PATH: %v", bin, err)
+		}
 	}
 	dir := t.TempDir()
 	kc := filepath.Join(dir, "kubeconfig")
@@ -85,6 +89,10 @@ func TestNothingToNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	project, err := filepath.Abs(filepath.Join("testdata", "built", "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := filepath.Join(dir, "chaos-lab.yaml")
 	if err := os.WriteFile(cfg, fmt.Appendf(nil, `default-mode: container
 modes:
@@ -96,23 +104,31 @@ modes:
       workload.web: Deployment/web
       http-port.web: "80"
       ready-path.web: /
-`, manifest), 0o600); err != nil {
+  built: # /built is only in the image the run builds
+    provider: k3s
+    options:
+      file: %s
+      http-port.web: "80"
+      ready-path.web: /built
+`, manifest, project), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	volumesBefore := dangling(t)
 	var runs []string
-	for i, args := range [][]string{
-		{"HardKillRecovery", "--set", "component=web"},
-		{"HardKillRecovery", "--set", "component=web"},
-		{"CPUStressStaysReady", "--set", "component=web"},
-		{"RedisRoundTrip", "-mode-opt", "services=" + services},
-		{"KafkaRoundTrip", "-mode-opt", "services=" + services},
+	for i, args := range [][]string{ // the mode, the scenario, and its own flags
+		{"container", "HardKillRecovery", "--set", "component=web"},
+		{"container", "HardKillRecovery", "--set", "component=web"},
+		{"container", "CPUStressStaysReady", "--set", "component=web"},
+		{"container", "RedisRoundTrip", "-mode-opt", "services=" + services},
+		{"container", "KafkaRoundTrip", "-mode-opt", "services=" + services},
+		{"container", "DeclaredEnvironmentRecovery"},
+		{"built", "HardKillRecovery", "--set", "component=web"},
 	} {
-		scenario := args[0]
+		mode, scenario := args[0], args[1]
 		out := chaosLab(t, root, append([]string{
-			"run", "-mode", "container", "-config", cfg, "-no-history", "-s",
-		}, args...)...)
+			"run", "-mode", mode, "-config", cfg, "-no-history", "-s", scenario,
+		}, args[2:]...)...)
 		m := runIDRe.FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("run %d: no run id in the output", i+1)
@@ -153,7 +169,7 @@ func chaosLab(t *testing.T, root string, args ...string) string {
 	return b.String()
 }
 
-// leftovers lists what run runID left: docker objects with its label, new
+// leftovers lists what run runID left: docker objects with its label, images named after it, new
 // dangling volumes, kubeconfig entries other than the user's own, a changed
 // current context, and provider state.
 func leftovers(t *testing.T, runID, kc string, volumesBefore []string) []string {
@@ -164,6 +180,11 @@ func leftovers(t *testing.T, runID, kc string, volumesBefore []string) []string 
 		args := append(slices.Clone(kind), "--filter", label)
 		if ids := docker(t, args...); len(ids) > 0 {
 			left = append(left, fmt.Sprintf("docker %s: %v", kind[0], ids))
+		}
+	}
+	for _, img := range docker(t, "images", "--format", "{{.Repository}}:{{.Tag}}") {
+		if strings.Contains(img, runID) {
+			left = append(left, "image "+img)
 		}
 	}
 	for _, v := range dangling(t) {

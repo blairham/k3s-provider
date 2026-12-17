@@ -23,6 +23,10 @@ type record struct {
 	MergedInto string `json:"merged_into,omitempty"`
 	// PID is the provider process that owns the run; 0 is unknown.
 	PID int `json:"pid,omitempty"`
+	// Images are the images docker built for the run alone, and Registry
+	// the prefix of the names they were pushed under: Teardown removes both.
+	Images   []string `json:"images,omitempty"`
+	Registry string   `json:"registry,omitempty"`
 	// Kept is set when chaos-lab shut the provider down without tearing the
 	// run down (-keep): the cluster stands until `k3s-provider teardown`.
 	Kept bool `json:"kept,omitempty"`
@@ -43,10 +47,20 @@ func (p *Provider) recordPath(runID string) string {
 	return filepath.Join(p.StateDir, "runs", runID+".json")
 }
 
-// kubeconfigPath is the run's own kubeconfig, which the descriptor names.
-func (p *Provider) kubeconfigPath(runID string) string {
-	return filepath.Join(p.StateDir, "runs", runID+".kubeconfig")
+// What a run with a compose project keeps beside its record.
+const (
+	composeFile   = ".compose.yaml"     // the scenario's declared environment, rendered
+	composeConfig = ".kind-compose.yml" // the target: the run's cluster
+	composeState  = ".kind-compose"     // kind-compose's own state for the project
+)
+
+// runPath is one of the run's files beside its record.
+func (p *Provider) runPath(runID, suffix string) string {
+	return filepath.Join(p.StateDir, "runs", runID+suffix)
 }
+
+// kubeconfigPath is the run's own kubeconfig, which the descriptor names.
+func (p *Provider) kubeconfigPath(runID string) string { return p.runPath(runID, ".kubeconfig") }
 
 func (p *Provider) saveRecord(runID string, r record) error {
 	path := p.recordPath(runID)
@@ -105,13 +119,19 @@ func (p *Provider) records() (map[string]record, error) {
 	return recs, nil
 }
 
-// dropRecord removes the run's record and kubeconfig.
+// dropRecord removes the run's record and what is beside it, the record last.
 func (p *Provider) dropRecord(runID string) error {
 	var errs []error
-	for _, path := range []string{p.kubeconfigPath(runID), p.recordPath(runID)} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, path := range []string{
+		p.kubeconfigPath(runID), p.runPath(runID, composeFile), p.runPath(runID, composeConfig),
+		p.runPath(runID, composeState),
+	} {
+		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := os.Remove(p.recordPath(runID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

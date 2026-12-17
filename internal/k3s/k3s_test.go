@@ -8,14 +8,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/types/network"
 )
 
 func TestImageIsPinnedByDigest(t *testing.T) {
@@ -209,5 +213,36 @@ func TestLabelsNameTheOwner(t *testing.T) {
 	}
 	if o := object("network", "n", l); o.PID != os.Getpid() || o.RunID != "chaos-a" || o.Host != l[LabelHost] {
 		t.Fatalf("object %+v", o)
+	}
+}
+
+// Only the run's own names go: a name matches whole, at any tag, and a prefix
+// only up to its slash. The empty prefix matches nothing.
+func TestRunTags(t *testing.T) {
+	tags := []string{
+		"chaos-a-web:latest", "chaos-a-web2:latest", "127.0.0.1:5001/chaos-a/chaos-a-web:kc-1",
+		"127.0.0.1:5001/chaos-ab/x:1", "nginx:latest",
+	}
+	want := []string{"chaos-a-web:latest", "127.0.0.1:5001/chaos-a/chaos-a-web:kc-1"}
+	if got := runTags(tags, []string{"chaos-a-web"}, "127.0.0.1:5001/chaos-a"); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := runTags(tags, nil, ""); got != nil {
+		t.Errorf("nothing named: %q", got)
+	}
+}
+
+// A registry's port is published on 127.0.0.1, and only when asked for.
+func TestRegistryPort(t *testing.T) {
+	ip := netip.MustParseAddr("10.213.1.2")
+	if n := len(createOptions("n", "i", ip, 1, 0, nil).HostConfig.PortBindings); n != 1 {
+		t.Errorf("%d ports published without a registry, want the API's alone", n)
+	}
+	b := createOptions("n", "i", ip, 1, 4100, nil).HostConfig.PortBindings[network.MustParsePort("5000/tcp")]
+	if len(b) != 1 || b[0].HostPort != "4100" || b[0].HostIP.String() != "127.0.0.1" {
+		t.Errorf("registry port bound as %v", b)
+	}
+	if r := registries(4100); !strings.Contains(r, `"127.0.0.1:4100":`) || !strings.Contains(r, "http://127.0.0.1:5000") {
+		t.Errorf("registries.yaml:\n%s", r)
 	}
 }

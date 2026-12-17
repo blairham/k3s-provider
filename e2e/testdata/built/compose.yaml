@@ -1,0 +1,8 @@
+# A project whose image exists nowhere until the run builds it. /built is only
+# in that image, so a ready web is a web that ran it.
+services:
+  web:
+    build: .
+    restart: always
+    ports: ["8080:80"]
+    deploy: {replicas: 2}
