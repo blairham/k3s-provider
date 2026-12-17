@@ -7,20 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"sync"
 	"syscall"
-	"time"
 
 	sdk "github.com/blairham/chaos-lab/sdk/go/provider"
 
 	"github.com/blairham/k3s-provider/internal/k3s"
 )
-
-// abandonTimeout bounds how long Abandon waits for a Provision in flight,
-// and each Teardown after it.
-const abandonTimeout = 30 * time.Second
 
 // errEnding refuses a Provision once the process is on its way out.
 var errEnding = errors.New("k3s-provider is shutting down")
@@ -151,15 +147,17 @@ func (p *Provider) Shutdown() []string {
 	return kept
 }
 
-// Abandon is for when chaos-lab went away without shutting the provider
-// down (it was killed): it cancels any Provision in flight, waits for it,
-// and tears down every run this process holds, as chaos-lab would have.
-func (p *Provider) Abandon() []string {
+// Abandon implements chaos-lab's provider.Abandoner: the SDK, which watches for
+// chaos-lab going away without shutting the provider down (it was killed), calls
+// it once the calls in flight have returned, and exits the process when it
+// returns or ctx ends. It cancels any Provision still in flight, waits for it,
+// and tears down every run this process holds, as chaos-lab would have. What
+// ctx cuts short is a sweep's.
+func (p *Provider) Abandon(ctx context.Context) {
 	l := &p.life
-	l.init()
 	held, ok := p.end()
 	if !ok {
-		return nil
+		return
 	}
 	close(l.stop)
 	waited := make(chan struct{})
@@ -169,23 +167,17 @@ func (p *Provider) Abandon() []string {
 	}()
 	select {
 	case <-waited:
-	case <-time.After(abandonTimeout):
+	case <-ctx.Done():
 	}
 	// A Provision that was cut short may have started its cluster since end.
-	for id, c := range p.drain() {
-		held[id] = c
-	}
-	var gone []string
+	maps.Copy(held, p.drain())
 	for id, c := range held {
-		ctx, cancel := context.WithTimeout(context.Background(), abandonTimeout)
 		p.hold(id, c)
-		if err := p.Teardown(ctx, &sdk.TeardownRequest{RunId: id}, nopProgress{}); err == nil {
-			gone = append(gone, id)
-		}
-		cancel()
+		// Nobody is left to tell of an error, and writing to the dead
+		// chaos-lab's pipe would kill this process. The record stays, for a sweep.
+		req := &sdk.TeardownRequest{RunId: id}
+		_ = p.Teardown(ctx, req, nopProgress{}) //nolint:errcheck // see above
 	}
-	sort.Strings(gone)
-	return gone
 }
 
 // drain empties the held runs and returns them.
@@ -196,25 +188,6 @@ func (p *Provider) drain() map[string]*k3s.Cluster {
 	held := l.held
 	l.held = map[string]*k3s.Cluster{}
 	return held
-}
-
-// WatchParent calls gone once this process's parent (chaos-lab, through
-// go-plugin) has exited, which it sees as the parent pid changing (the
-// process is re-parented to init, launchd or a subreaper). It returns at
-// once, without calling gone, if the process was already an orphan.
-func WatchParent(interval time.Duration, gone func()) {
-	ppid := os.Getppid()
-	if ppid <= 1 {
-		return
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for range t.C {
-		if os.Getppid() != ppid {
-			gone()
-			return
-		}
-	}
 }
 
 // Sweep tears down every run that nobody owns any more: its provider

@@ -30,7 +30,7 @@ concurrency:
 
 env:
   # The kind-aws release whose stand-ins the Redis and Kafka scenarios use.
-  KIND_AWS_VERSION: v0.4.0
+  KIND_AWS_VERSION: v0.5.0
   # The kind-compose release that deploys compose projects.
   KIND_COMPOSE_VERSION: v0.5.0
 
