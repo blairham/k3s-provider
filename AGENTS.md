@@ -17,7 +17,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 | `make build` | `build/k3s-provider` |
 | `make install` | `go install` it, where chaos-lab finds it on PATH |
 | `make test` | `go test -race ./...` (no docker) |
-| `make e2e` | chaos-lab's HardKillRecovery in container mode, twice, nothing to nothing (docker, a minute or two) |
+| `make e2e` | chaos-lab's HardKillRecovery (twice) and CPUStressStaysReady in container mode, nothing to nothing (docker, a few minutes) |
 | `make docs` | regenerate `docs/cli.md` |
 
 ## Structure
@@ -37,6 +37,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - `internal/chaosmesh/`: the pinned Chaos Mesh install through Helm's Go SDK. A trimmed copy of
   kind-compose-provider's `internal/chaosmesh` (internal there, so not importable): same chart and
   version, k3s's socket, one controller replica, no upgrade path and no PodSecurity watch.
+- `internal/prometheus/`: the pinned Prometheus manifest, a copy of kind-compose-provider's.
 - `e2e/`: the end-to-end test, built only with `-tags e2e`.
 
 ## Design decisions
@@ -90,7 +91,10 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   controller replica, not the chart's three: the cluster is one node and lives minutes. Helm's cache
   is the provider's own (`$XDG_CACHE_HOME/k3s-provider/helm`). The cluster is the run's, so nothing
   is ever uninstalled. Info promises `chaos-mesh`; chaos-lab's target detects whether it is there.
-- **No Prometheus yet**, so scenarios needing container usage are skipped.
+- **Prometheus in every run's cluster, unless `prometheus=false` or `prometheus-endpoint` names
+  another.** kind-compose-provider's manifest (server only, cAdvisor every 5s, in memory), applied
+  before Chaos Mesh and waited for after it, so the two start together, and until it holds a
+  container's CPU: ready is not scraped. The descriptor names it `monitoring/prometheus:web`.
 
 ## Conventions
 
@@ -126,9 +130,10 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   no docker.
 - The wrapper is unit-tested with `sleep` in place of k3s (stdin EOF stops it; `keep` does not),
   and each sweep rule has a case that a mutant of it fails.
-- `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery` in `-mode
-  container` against `e2e/testdata/web.yaml` (two nginx replicas) twice, with a sandboxed
-  kubeconfig, state and cache dir, and fails if a run did not PASS, if its pods were replaced
+- `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery`
+  (twice) and `CPUStressStaysReady` in `-mode container` against `e2e/testdata/web.yaml` (two nginx
+  replicas), with a sandboxed
+  kubeconfig, state and cache dir, and fails if a run did not PASS, if the killed pods were replaced
   rather than restarted in place (chaos-lab's evidence that the kill went through Chaos Mesh), or
   left a labeled container or network, a new dangling volume, a kubeconfig entry, a changed current
   context, or provider state.

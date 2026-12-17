@@ -44,10 +44,11 @@ var runIDRe = regexp.MustCompile(`tearing down environment (chaos-[a-z0-9]+)`)
 // chaos-lab falls back to without it replaces them.
 var inPlace = regexp.MustCompile(`kill evidence: [1-9][0-9]* restarted in place, 0 replaced`)
 
-// TestNothingToNothing runs chaos-lab's HardKillRecovery in container mode
-// twice, each against a k3s cluster of its own with Chaos Mesh in it, and
-// checks that each run passed, killed through Chaos Mesh, and left nothing: no
-// container, network or volume, no context, no state.
+// TestNothingToNothing runs chaos-lab's HardKillRecovery twice and its
+// CPUStressStaysReady once in container mode, each against a k3s cluster of
+// its own with Chaos Mesh and Prometheus in it, and checks that each run
+// passed (a skip is not a pass), killed through Chaos Mesh, and left nothing:
+// no container, network or volume, no context, no state.
 func TestNothingToNothing(t *testing.T) {
 	root, provider := os.Getenv("E2E_CHAOS_LAB_ROOT"), os.Getenv("E2E_PROVIDER")
 	if root == "" || provider == "" {
@@ -93,15 +94,15 @@ modes:
 
 	volumesBefore := dangling(t)
 	var runs []string
-	for i := range 2 {
-		out := chaosLab(t, root, "run", "-s", "HardKillRecovery", "--set", "component=web",
+	for i, scenario := range []string{"HardKillRecovery", "HardKillRecovery", "CPUStressStaysReady"} {
+		out := chaosLab(t, root, "run", "-s", scenario, "--set", "component=web",
 			"-mode", "container", "-config", cfg, "-no-history")
 		m := runIDRe.FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("run %d: no run id in the output", i+1)
 		}
 		runs = append(runs, m[1])
-		if !inPlace.MatchString(out) {
+		if scenario == "HardKillRecovery" && !inPlace.MatchString(out) {
 			t.Errorf("run %d (%s): the pods were not restarted in place, so the kill did not go through Chaos Mesh", i+1, m[1])
 		}
 		if left := leftovers(t, m[1], kc, volumesBefore); len(left) > 0 {
