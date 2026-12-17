@@ -20,6 +20,8 @@ const (
 	optCMVersion = "chaos-mesh-version"
 	optProm      = "prometheus"          // install Prometheus: true (default) or false
 	optPromAt    = "prometheus-endpoint" // a Prometheus to read instead: <ns>/<service>:<port> or a URL
+	optServices  = "services"            // a kind-aws config: its rds, elasticache and msk stand-ins
+	optKindAWS   = "kind-aws"            // the kind-aws binary
 	prefSelector = "component."          // component.<name>=<key>=<value>[,<key>=<value>...]
 	prefWorkload = "workload."           // workload.<name>=Deployment/<name> or StatefulSet/<name>
 	prefHTTPPort = "http-port."          // http-port.<name>=8080
@@ -41,6 +43,8 @@ type options struct {
 	image        string
 	chaosMeshVer string
 	promEndpoint string
+	services     string
+	kindAWS      string
 	manifests    []string
 	chaosMesh    bool
 	prometheus   bool
@@ -48,7 +52,7 @@ type options struct {
 
 // parseOptions reads opts. Relative paths are resolved against base.
 func parseOptions(opts map[string]string, base string) (options, error) {
-	o := options{components: map[string]*component{}, chaosMesh: true, prometheus: true}
+	o := options{components: map[string]*component{}, chaosMesh: true, prometheus: true, kindAWS: "kind-aws"}
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -86,18 +90,26 @@ func (o *options) set(k, v, base string) error {
 		o.chaosMeshVer = v
 	case optManifest:
 		for f := range strings.SplitSeq(v, ",") {
-			if f = strings.TrimSpace(f); f == "" {
-				continue
+			if f = strings.TrimSpace(f); f != "" {
+				o.manifests = append(o.manifests, abs(f, base))
 			}
-			if !filepath.IsAbs(f) {
-				f = filepath.Join(base, f)
-			}
-			o.manifests = append(o.manifests, f)
 		}
+	case optServices:
+		o.services = abs(v, base)
+	case optKindAWS:
+		o.kindAWS = v
 	default:
 		return o.setPerComponent(k, v)
 	}
 	return nil
+}
+
+// abs is p, resolved against base; "" stays "".
+func abs(p, base string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(base, p)
 }
 
 // setPerComponent applies component.<name> and the keys that refine it.
@@ -161,5 +173,6 @@ func parseSelector(s string) (map[string]string, error) {
 
 var knownOptions = []string{
 	optImage, optManifest, optChaosMesh, optCMVersion, optProm, optPromAt,
+	optServices, optKindAWS,
 	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
 }

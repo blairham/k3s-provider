@@ -19,8 +19,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
@@ -28,15 +31,18 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
+	"github.com/blairham/k3s-provider/internal/kindaws"
 	"github.com/blairham/k3s-provider/internal/kube"
 	"github.com/blairham/k3s-provider/internal/kubeconfig"
 	"github.com/blairham/k3s-provider/internal/prometheus"
+	"github.com/blairham/k3s-provider/internal/services"
 )
 
 // Name is the provider's name: chaos-lab runs it as `-provider k3s`.
@@ -57,11 +63,17 @@ type Docker interface {
 
 // Kube is what Provision does inside the cluster; *kube.Client satisfies it.
 type Kube interface {
+	Clientset() kubernetes.Interface
 	WaitAPI(ctx context.Context, timeout time.Duration) error
 	EnsureNamespace(ctx context.Context, ns string, timeout time.Duration) error
 	Apply(ctx context.Context, ns string, objs []*unstructured.Unstructured) error
 	WaitWorkloads(ctx context.Context, ns string, timeout time.Duration) error
 	WaitScraped(ctx context.Context, ns, svc, port string, timeout time.Duration) error
+}
+
+// KindAWS installs kind-aws's stand-ins; the CLI satisfies it, tests fake it.
+type KindAWS interface {
+	ServicesInstall(ctx context.Context, kubeconfig, kubeContext, namespace, file string, line func(string)) error
 }
 
 type realDocker struct{}
@@ -87,6 +99,8 @@ type Provider struct {
 	// InstallChaosMesh installs Chaos Mesh into a run's cluster; nil uses
 	// Helm's Go SDK.
 	InstallChaosMesh func(ctx context.Context, c chaosmesh.Cluster, version, cacheDir string) error
+	// KindAWS makes the runner for a kind-aws binary; nil runs the real CLI.
+	KindAWS func(bin string) KindAWS
 	// StateDir holds each run's record and kubeconfig; CacheDir holds Helm's
 	// chart cache, shared by every run.
 	StateDir, CacheDir string
@@ -147,12 +161,14 @@ func (p *Provider) kube(rc *rest.Config) (Kube, error) {
 
 // Info implements provider.Provider. chaos-mesh and container-usage are
 // promised because every run's cluster gets Chaos Mesh and a Prometheus unless
-// the options say not to. Info sees no options, so these are promises:
-// chaos-lab's target detects what is really there.
+// the options say not to; redis and kafka-admin because a run with the
+// services option gets kind-aws's ElastiCache and MSK stand-ins. Info sees no
+// options, so these are promises: chaos-lab's target detects what is really
+// there.
 func (p *Provider) Info(context.Context) (*sdk.Info, error) {
 	return &sdk.Info{
 		Name: Name, Version: p.Version, CanProvision: true,
-		CapabilityNames: []string{chaos.CapChaosMesh, chaos.CapContainerUsage},
+		CapabilityNames: []string{chaos.CapChaosMesh, chaos.CapContainerUsage, chaos.CapRedis, chaos.CapKafkaAdmin},
 	}, nil
 }
 
@@ -186,12 +202,13 @@ func (p *Provider) Provision(
 	if err != nil {
 		return nil, err
 	}
-	if derr := p.deploy(ctx, cfg, runID, objs, o, pr); derr != nil {
-		return nil, derr
+	eps, err := p.deploy(ctx, cfg, runID, objs, o, pr)
+	if err != nil {
+		return nil, err
 	}
 	name := k3s.Name(runID)
 	pr.Step("cluster ready: context " + name + ", namespace " + runID)
-	return describe(name, p.kubeconfigPath(runID), runID, o), nil
+	return describe(name, p.kubeconfigPath(runID), runID, eps, o), nil
 }
 
 // request checks a provision request and reads what it names, before
@@ -217,6 +234,9 @@ func (p *Provider) request(req *sdk.ProvisionRequest) (options, []*unstructured.
 			"k3s-provider does not deploy a scenario's environment files or declared environment yet; "+
 				"name manifests with -provider-opt manifest=<file> and the components with component.<name>=<selector>")
 	}
+	if err := p.checkServices(o); err != nil {
+		return o, nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	var objs []*unstructured.Unstructured
 	for _, f := range o.manifests {
 		b, rerr := os.ReadFile(f) //nolint:gosec // a manifest the person running chaos-lab named
@@ -230,6 +250,24 @@ func (p *Provider) request(req *sdk.ProvisionRequest) (options, []*unstructured.
 		objs = append(objs, d...)
 	}
 	return o, objs, nil
+}
+
+// checkServices checks the services config and the kind-aws binary, so a run
+// that cannot have its stand-ins is refused before its cluster exists.
+func (p *Provider) checkServices(o options) error {
+	if o.services == "" {
+		return nil
+	}
+	if _, err := services.ReadConfig(o.services); err != nil {
+		return err
+	}
+	if p.KindAWS != nil {
+		return nil
+	}
+	if _, err := exec.LookPath(o.kindAWS); err != nil {
+		return fmt.Errorf("provider option %s needs kind-aws: %w", optServices, err)
+	}
+	return nil
 }
 
 // start starts the run's k3s, writes its kubeconfig and merges its context
@@ -260,36 +298,84 @@ func (p *Provider) start(ctx context.Context, runID, image string, pr sdk.Progre
 }
 
 // deploy waits for the cluster, makes the run's namespace, installs the
-// add-ons the options leave on, and applies objs into the namespace.
+// add-ons the options leave on and the stand-ins they ask for, and applies
+// objs into the namespace. It returns the endpoints for the descriptor.
 func (p *Provider) deploy(
 	ctx context.Context, cfg *api.Config, runID string, objs []*unstructured.Unstructured, o options,
 	pr sdk.Progress,
-) error {
+) (map[string]string, error) {
 	rc, err := clientcmd.NewDefaultClientConfig(*cfg, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	kc, err := p.kube(rc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if werr := kc.WaitAPI(ctx, apiTimeout); werr != nil {
-		return werr
+		return nil, werr
 	}
 	if nerr := kc.EnsureNamespace(ctx, runID, apiTimeout); nerr != nil {
-		return nerr
+		return nil, nerr
 	}
 	if aerr := p.addons(ctx, kc, runID, o, pr); aerr != nil {
-		return aerr
+		return nil, aerr
+	}
+	eps := map[string]string{}
+	if prom := promEndpointFor(o); prom != "" {
+		eps[chaos.EndpointPrometheus] = prom
+	}
+	if o.services != "" {
+		seps, serr := p.installServices(ctx, kc, runID, o, pr)
+		if serr != nil {
+			return nil, serr
+		}
+		maps.Copy(eps, seps)
 	}
 	if len(objs) == 0 {
-		return nil
+		return eps, nil
 	}
 	pr.Step(fmt.Sprintf("applying %d object(s) into namespace %s", len(objs), runID))
 	if aerr := kc.Apply(ctx, runID, objs); aerr != nil {
-		return aerr
+		return nil, aerr
 	}
-	return kc.WaitWorkloads(ctx, runID, workloadTimeout)
+	return eps, kc.WaitWorkloads(ctx, runID, workloadTimeout)
+}
+
+// installServices installs the services config's stand-ins into the run's
+// namespace with kind-aws and returns chaos-lab's redis and kafka endpoints
+// for them. On k3s kind-aws puts the AWS names in coredns-custom.
+func (p *Provider) installServices(
+	ctx context.Context, kc Kube, runID string, o options, pr sdk.Progress,
+) (map[string]string, error) {
+	cfg, err := services.ReadConfig(o.services)
+	if err != nil {
+		return nil, err
+	}
+	if left := cfg.NotInstalled(); len(left) > 0 {
+		pr.Step("not installed, kind-aws services has no such stand-ins: " + strings.Join(left, ", "))
+	}
+	var ka KindAWS = kindaws.CLI{Bin: o.kindAWS}
+	if p.KindAWS != nil {
+		ka = p.KindAWS(o.kindAWS)
+	}
+	name := k3s.Name(runID)
+	pr.Step(fmt.Sprintf("kind-aws services install -context %s -namespace %s", name, runID))
+	start := time.Now()
+	if ierr := ka.ServicesInstall(ctx, p.kubeconfigPath(runID), name, runID, o.services,
+		func(l string) { pr.Log("kind-aws", l) }); ierr != nil {
+		return nil, ierr
+	}
+	in, err := services.ReadInstance(ctx, kc.Clientset(), runID)
+	if err != nil {
+		return nil, err
+	}
+	eps, err := services.Endpoints(cfg, in)
+	if err != nil {
+		return nil, err
+	}
+	pr.Step(fmt.Sprintf("kind-aws services ready in %s", time.Since(start).Round(time.Second)))
+	return eps, nil
 }
 
 // addons installs Prometheus and Chaos Mesh, as the options say. Prometheus
@@ -353,16 +439,14 @@ func (p *Provider) chaosMesh(ctx context.Context, runID, version string, pr sdk.
 }
 
 // describe is the environment chaos-lab gets.
-func describe(name, kubeconfigPath, ns string, o options) *sdk.Environment {
+func describe(name, kubeconfigPath, ns string, eps map[string]string, o options) *sdk.Environment {
 	env := &sdk.Environment{
 		KubeContext: name,
 		Kubeconfig:  kubeconfigPath,
 		Namespace:   ns,
 		Label:       "k3s " + name,
+		Endpoints:   eps,
 		Components:  map[string]*sdk.Component{},
-	}
-	if prom := promEndpointFor(o); prom != "" {
-		env.Endpoints = map[string]string{chaos.EndpointPrometheus: prom}
 	}
 	for n, c := range o.components {
 		env.Components[n] = &sdk.Component{

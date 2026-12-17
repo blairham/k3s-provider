@@ -1,10 +1,11 @@
 name: E2E
 
 # `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery
-# (twice, the kill going through the run's Chaos Mesh) and CPUStressStaysReady
-# (measured by the run's Prometheus) in container mode, each from no cluster
-# back to no cluster. It is the only run of the provider against a real k3s
-# container in CI, and the only one on amd64 (developers run it on arm64).
+# (twice, the kill going through the run's Chaos Mesh), CPUStressStaysReady
+# (measured by the run's Prometheus), and RedisRoundTrip and KafkaRoundTrip
+# (kind-aws's stand-ins) in container mode, each from no cluster back to no
+# cluster. It is the only run of the provider against a real k3s container in
+# CI, and the only one on amd64 (developers run it on arm64).
 #
 # Its own workflow rather than a job in ci.yml: that file only calls the shared
 # go-ci.yml, and this takes far longer than the checks there.
@@ -25,6 +26,10 @@ permissions:
 concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # The kind-aws release whose stand-ins the Redis and Kafka scenarios use.
+  KIND_AWS_VERSION: v0.4.0
 
 jobs:
   e2e:
@@ -72,6 +77,12 @@ jobs:
       - name: Build chaos-lab and its example scenarios
         working-directory: chaos-lab
         run: make build examples
+
+      - name: Install kind-aws
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/blairham/kind-aws/cmd/kind-aws@$KIND_AWS_VERSION"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # The test skips when its inputs are unset, and a skip exits 0: require
       # the pass line, so a run that tested nothing fails.

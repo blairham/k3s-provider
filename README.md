@@ -36,10 +36,14 @@ For each run it:
    IO and stress faults work;
 4. applies a pinned Prometheus that scrapes the cluster's container CPU and memory, so scenarios that
    read container usage run;
-5. creates a namespace named after the run id, server-side applies the manifests you name into it,
+5. creates a namespace named after the run id and, with `services=<kind-aws.yml>`, installs
+   [kind-aws](https://github.com/blairham/kind-aws)'s RDS, ElastiCache and MSK stand-ins into it at the
+   AWS names the file declares;
+6. server-side applies the manifests you name into it,
    and waits until its Deployments, StatefulSets and DaemonSets are ready;
-6. hands chaos-lab the context, the namespace, Prometheus and each component's pod selector;
-7. after the run, removes the container with its volumes, the network and the context.
+7. hands chaos-lab the context, the namespace, each component's pod selector, and the Prometheus,
+   Redis and Kafka endpoints;
+8. after the run, removes the container with its volumes, the network and the context.
 
 A cluster does not outlive its run unless you ask:
 
@@ -70,8 +74,17 @@ kept run.
 | `chaos-mesh-version` | another Chaos Mesh chart version (default `2.8.10`) |
 | `prometheus` | install Prometheus: `true` (default) or `false` |
 | `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
+| `services` | a `kind-aws.yml` whose `rds`, `elasticache` and `msk` sections to install |
+| `kind-aws` | the kind-aws binary (default: `kind-aws` on `PATH`; v0.4.0 or later) |
 
 Unknown keys, and per-component keys for a component without `component.<name>`, are errors.
+
+**AWS stand-ins.** With `services`, chaos-lab's `redis` endpoint is the file's first ElastiCache
+replication group (TLS checked against its primary endpoint name, its AUTH token) and `kafka` its first
+MSK cluster at its real broker names, on its most guarded open listener (SASL/SCRAM with the first
+`scramSecrets` user, else TLS, else plaintext), exactly as in kind-compose-provider's local mode. They go
+in before your manifests, so your pods find them by their AWS names. `kind-aws services install` has no
+S3 or Pod Identity; the run says so when the file declares them.
 
 Not yet: a scenario's own environment files or declared environment (refused, for now). With `chaos-mesh=false` a hard kill
 is a pod delete, which needs a controller.
@@ -95,8 +108,8 @@ are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`
 
 ## Test
 
-`make test` needs no docker. `make e2e` runs chaos-lab's `HardKillRecovery` twice and
-`CPUStressStaysReady` once in container mode against two nginx replicas, each from nothing back to nothing, and fails if a run did not pass, if
+`make test` needs no docker. With kind-aws on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
+`CPUStressStaysReady`, `RedisRoundTrip` and `KafkaRoundTrip` in container mode, each from nothing back to nothing, and fails if a run did not pass, if
 its pods were replaced rather than restarted in place (the kill did not go through Chaos Mesh), or
 if it left anything behind: a container or network carrying its run id, a new dangling volume, a
 kubeconfig entry, a changed current context, or provider state.
