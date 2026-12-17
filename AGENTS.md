@@ -17,7 +17,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 | `make build` | `build/k3s-provider` |
 | `make install` | `go install` it, where chaos-lab finds it on PATH |
 | `make test` | `go test -race ./...` (no docker) |
-| `make e2e` | chaos-lab's HardKillRecovery in container mode, twice, nothing to nothing (docker, about a minute) |
+| `make e2e` | chaos-lab's HardKillRecovery in container mode, twice, nothing to nothing (docker, a minute or two) |
 | `make docs` | regenerate `docs/cli.md` |
 
 ## Structure
@@ -34,6 +34,9 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   user's.
 - `internal/kube/`: inside the cluster: wait for the API and a Ready node, the run's namespace,
   server-side apply, and waiting for workloads.
+- `internal/chaosmesh/`: the pinned Chaos Mesh install through Helm's Go SDK. A trimmed copy of
+  kind-compose-provider's `internal/chaosmesh` (internal there, so not importable): same chart and
+  version, k3s's socket, one controller replica, no upgrade path and no PodSecurity watch.
 - `e2e/`: the end-to-end test, built only with `-tags e2e`.
 
 ## Design decisions
@@ -79,8 +82,15 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
 - **Options are strict.** Unknown keys, and per-component keys for a component no `component.<name>`
   declared, are errors. Environment files and a declared `RigSpec` are refused with Unimplemented
   until the provider can deploy them.
-- **No add-ons yet.** No Chaos Mesh, so chaos-lab's hard kill is a grace-0 delete, which only works
-  on pods with a controller; no Prometheus, so scenarios needing container usage are skipped.
+- **Chaos Mesh in every run's cluster, unless `chaos-mesh=false`.** Chart 2.8.10
+  (kind-compose-provider's pin: the first whose arm64 chaos-daemon ships an arm64 toda) through
+  Helm's Go SDK, in `chaos-mesh`, installed after the API is ready and before the manifests. k3s
+  runs containerd at `/run/k3s/containerd/containerd.sock`, not at the chart's default, so
+  `chaosDaemon.runtime` is `containerd` and `chaosDaemon.socketPath` points there. One
+  controller replica, not the chart's three: the cluster is one node and lives minutes. Helm's cache
+  is the provider's own (`$XDG_CACHE_HOME/k3s-provider/helm`). The cluster is the run's, so nothing
+  is ever uninstalled. Info promises `chaos-mesh`; chaos-lab's target detects whether it is there.
+- **No Prometheus yet**, so scenarios needing container usage are skipped.
 
 ## Conventions
 
@@ -118,5 +128,7 @@ the manifests its options name, and answers with an `EnvironmentDescriptor`. Mod
   and each sweep rule has a case that a mutant of it fails.
 - `make e2e` is the evidence that matters: it runs chaos-lab's `HardKillRecovery` in `-mode
   container` against `e2e/testdata/web.yaml` (two nginx replicas) twice, with a sandboxed
-  kubeconfig and state dir, and fails if a run did not PASS or left a labeled container or network,
-  a new dangling volume, a kubeconfig entry, a changed current context, or provider state.
+  kubeconfig, state and cache dir, and fails if a run did not PASS, if its pods were replaced
+  rather than restarted in place (chaos-lab's evidence that the kill went through Chaos Mesh), or
+  left a labeled container or network, a new dangling volume, a kubeconfig entry, a changed current
+  context, or provider state.

@@ -1,7 +1,7 @@
 name: E2E
 
 # `make e2e` on a real amd64 docker host: chaos-lab's HardKillRecovery in
-# container mode, twice, each from no cluster back to no cluster. It is the
+# container mode, the kill going through the run's Chaos Mesh, twice, each from no cluster back to no cluster. It is the
 # only run of the provider against a real k3s container in CI, and the only
 # one on amd64 (developers run it on arm64).
 #

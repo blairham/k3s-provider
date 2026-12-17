@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 )
 
@@ -104,9 +105,12 @@ func (f *fakeDocker) Remove(_ context.Context, runID string) ([]string, error) {
 }
 
 type fakeKube struct {
-	ns      string
-	host    string
-	applied []*unstructured.Unstructured
+	chaosMeshErr error
+	ns           string
+	host         string
+	applied      []*unstructured.Unstructured
+	// chaosMesh records each install: "<context> <version> <cache dir's parent>".
+	chaosMesh []string
 }
 
 func (f *fakeKube) WaitAPI(context.Context, time.Duration) error { return nil }
@@ -153,6 +157,10 @@ func newProvider(t *testing.T, d *fakeDocker, k *fakeKube) *Provider {
 	p.Kube = func(rc *rest.Config) (Kube, error) {
 		k.host = rc.Host
 		return k, nil
+	}
+	p.InstallChaosMesh = func(_ context.Context, c chaosmesh.Cluster, version, cacheDir string) error {
+		k.chaosMesh = append(k.chaosMesh, c.Context+" "+version+" "+filepath.Base(filepath.Dir(cacheDir)))
+		return k.chaosMeshErr
 	}
 	return p
 }
@@ -206,6 +214,12 @@ func TestProvisionDescribesTheRunAndKeepsTheCurrentContext(t *testing.T) {
 	}
 	if k.ns != "chaos-abc" || len(k.applied) != 2 || k.host != "https://127.0.0.1:41234" {
 		t.Errorf("namespace %q, applied %d, host %q", k.ns, len(k.applied), k.host)
+	}
+	// Chaos Mesh, pinned, into the run's own context, with the provider's
+	// own Helm cache.
+	want := []string{"k3s-provider-chaos-abc " + chaosmesh.DefaultVersion + " k3s-provider"}
+	if !reflect.DeepEqual(k.chaosMesh, want) {
+		t.Errorf("chaos mesh installs %q, want %q", k.chaosMesh, want)
 	}
 
 	// The run's own kubeconfig, which the descriptor names.
@@ -320,11 +334,57 @@ func TestProvisionRefusesBeforeStartingAnything(t *testing.T) {
 	}
 }
 
+// chaos-mesh=false installs none; chaos-mesh-version picks another; a failed
+// install fails the Provision, and Teardown still removes the run.
+func TestChaosMeshOptions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts    map[string]string
+		err     error
+		want    []string
+		wantErr bool
+	}{
+		"off":     {opts: map[string]string{"chaos-mesh": "false"}},
+		"version": {opts: map[string]string{"chaos-mesh-version": "2.7.2"}, want: []string{"k3s-provider-chaos-v 2.7.2 k3s-provider"}},
+		"fails": {
+			err: errors.New("boom"), wantErr: true,
+			want: []string{"k3s-provider-chaos-v " + chaosmesh.DefaultVersion + " k3s-provider"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sandbox(t)
+			d, k := &fakeDocker{}, &fakeKube{chaosMeshErr: tc.err}
+			p := newProvider(t, d, k)
+			_, err := p.Provision(context.Background(), &chaos.ProvisionRequest{RunId: "chaos-v", Options: tc.opts}, &steps{})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err %v, want error %v", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(k.chaosMesh, tc.want) {
+				t.Errorf("installs %q, want %q", k.chaosMesh, tc.want)
+			}
+			if err := p.Teardown(context.Background(), &chaos.TeardownRequest{RunId: "chaos-v"}, &steps{}); err != nil {
+				t.Fatal(err)
+			}
+			if len(d.removed) != 1 {
+				t.Errorf("removed %v", d.removed)
+			}
+		})
+	}
+	sandbox(t)
+	req := &chaos.ProvisionRequest{RunId: "chaos-v", Options: map[string]string{"chaos-mesh": "maybe"}}
+	_, err := newProvider(t, &fakeDocker{}, &fakeKube{}).Provision(context.Background(), req, &steps{})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("chaos-mesh=maybe: %v, want InvalidArgument", err)
+	}
+}
+
 func TestInfo(t *testing.T) {
 	p := &Provider{Version: "v"}
 	i, err := p.Info(context.Background())
 	if err != nil || i.GetName() != "k3s" || !i.GetCanProvision() || i.GetCanAttach() {
 		t.Fatalf("info %v, %v", i, err)
+	}
+	if !reflect.DeepEqual(i.GetCapabilityNames(), []string{chaos.CapChaosMesh}) {
+		t.Errorf("capabilities %v", i.GetCapabilityNames())
 	}
 	if _, err := p.Attach(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("attach: %v", err)

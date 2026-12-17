@@ -16,6 +16,8 @@ import (
 const (
 	optImage     = "image"      // the k3s server image
 	optManifest  = "manifest"   // manifests to apply into the run's namespace, comma-separated
+	optChaosMesh = "chaos-mesh" // install Chaos Mesh: true (default) or false
+	optCMVersion = "chaos-mesh-version"
 	prefSelector = "component." // component.<name>=<key>=<value>[,<key>=<value>...]
 	prefWorkload = "workload."  // workload.<name>=Deployment/<name> or StatefulSet/<name>
 	prefHTTPPort = "http-port." // http-port.<name>=8080
@@ -33,14 +35,16 @@ type component struct {
 
 // options are a run's parsed provider options.
 type options struct {
-	components map[string]*component
-	image      string
-	manifests  []string
+	components   map[string]*component
+	image        string
+	chaosMeshVer string
+	manifests    []string
+	chaosMesh    bool
 }
 
 // parseOptions reads opts. Relative paths are resolved against base.
 func parseOptions(opts map[string]string, base string) (options, error) {
-	o := options{components: map[string]*component{}}
+	o := options{components: map[string]*component{}, chaosMesh: true}
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -66,6 +70,14 @@ func (o *options) set(k, v, base string) error {
 	switch k {
 	case optImage:
 		o.image = v
+	case optChaosMesh:
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("provider option %s=%q: want true or false", k, v)
+		}
+		o.chaosMesh = b
+	case optCMVersion:
+		o.chaosMeshVer = v
 	case optManifest:
 		for f := range strings.SplitSeq(v, ",") {
 			if f = strings.TrimSpace(f); f == "" {
@@ -142,6 +154,6 @@ func parseSelector(s string) (map[string]string, error) {
 }
 
 var knownOptions = []string{
-	optImage, optManifest,
+	optImage, optManifest, optChaosMesh, optCMVersion,
 	prefSelector + "<name>", prefWorkload + "<name>", prefHTTPPort + "<name>", prefReady + "<name>", prefCtr + "<name>",
 }
