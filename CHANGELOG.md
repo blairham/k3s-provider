@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/blairham/k3s-provider/compare/v0.1.0...v0.2.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* the formula is no longer updated, and is removed from blairham/homebrew-tap. Require the provider in chaos-lab.yaml instead.
+
+### Added
+
+* stop publishing a Homebrew formula ([#20](https://github.com/blairham/k3s-provider/issues/20)) ([0c0dd58](https://github.com/blairham/k3s-provider/commit/0c0dd580b3cbc0b9db9f2ec07cbe8406db64a4a1))
+
 ## [0.1.0](https://github.com/blairham/k3s-provider/compare/v0.0.0...v0.1.0) (2026-12-18)
 
 
