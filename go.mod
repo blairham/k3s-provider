@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/blairham/chaos-lab v0.6.0
-	github.com/blairham/kind-compose-provider v0.5.1-0.20261217233616-fe6ddeca9d35
+	github.com/blairham/kind-compose-provider v0.6.0
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/containerd/errdefs v1.0.0
 	github.com/hashicorp/cli v1.1.7
