@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0](https://github.com/blairham/k3s-provider/compare/v0.0.0...v0.1.0) (2026-12-18)
+
+
+### Added
+
+* publish each release to the chaos-lab plugin registry ([#18](https://github.com/blairham/k3s-provider/issues/18)) ([02bdc52](https://github.com/blairham/k3s-provider/commit/02bdc5255a24b9c58b7e59703f4d7dabfd69e1f5))
+
 ## 0.0.0 (2026-12-17)
 
 
