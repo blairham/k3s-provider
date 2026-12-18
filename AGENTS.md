@@ -34,17 +34,15 @@ the manifests its options name or the scenario's compose project, and answers wi
   user's.
 - `internal/kube/`: inside the cluster: wait for the API and a Ready node, the run's namespace,
   server-side apply, and waiting for workloads.
-- `internal/chaosmesh/`: the pinned Chaos Mesh install through Helm's Go SDK. A trimmed copy of
-  kind-compose-provider's `internal/chaosmesh` (internal there, so not importable): same chart and
-  version, k3s's socket, one controller replica, no upgrade path and no PodSecurity watch.
-- `internal/prometheus/`: the pinned Prometheus manifest, a copy of kind-compose-provider's.
 - `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code.
-- `internal/services/`: chaos-lab's `redis` and `kafka` endpoints from a kind-aws services config and
-  the instance installed from it. A copy of kind-compose-provider's `internal/services`.
 - `internal/kc/`: the kind-compose CLI (`config`, `up`, `describe`). Never kind-compose's code.
 - `internal/registry/`: the registry manifest for runs that build images.
 - `internal/run/`: runs another CLI, streaming its output.
 - `e2e/`: the end-to-end test, built only with `-tags e2e`.
+- From kind-compose-provider (`github.com/blairham/kind-compose-provider/pkg/...`, at a released tag):
+  `chaosmesh` (the pinned Chaos Mesh install through Helm's Go SDK), `prometheus` (the pinned
+  manifest) and `services` (chaos-lab's `redis` and `kafka` endpoints from a kind-aws services config
+  and the instance installed from it). One copy for both providers; what differs here is an option.
 
 ## Design decisions
 
@@ -106,16 +104,17 @@ the manifests its options name or the scenario's compose project, and answers wi
   kind-compose's state is in `runs/<run id>.kind-compose` (`KIND_COMPOSE_STATE_DIR`), the images'
   exact names and the registry prefix (which holds the run id) are in the record, and published ports
   use `publish: loadBalancer`, because kind-compose's default forwarder is a detached process.
-- **Chaos Mesh in every run's cluster, unless `chaos-mesh=false`.** Chart 2.8.10
-  (kind-compose-provider's pin: the first whose arm64 chaos-daemon ships an arm64 toda) through
-  Helm's Go SDK, in `chaos-mesh`, installed after the API is ready and before the manifests. k3s
+- **Chaos Mesh in every run's cluster, unless `chaos-mesh=false`.** kind-compose-provider's
+  `pkg/chaosmesh` (`chaosMeshOptions`): its pinned chart 2.8.10 (the first whose arm64 chaos-daemon
+  ships an arm64 toda) through Helm's Go SDK, in `chaos-mesh`, installed after the API is ready and before the manifests. k3s
   runs containerd at `/run/k3s/containerd/containerd.sock`, not at the chart's default, so
   `chaosDaemon.runtime` is `containerd` and `chaosDaemon.socketPath` points there. One
   controller replica, not the chart's three: the cluster is one node and lives minutes. Helm's cache
   is the provider's own (`$XDG_CACHE_HOME/k3s-provider/helm`). The cluster is the run's, so nothing
   is ever uninstalled. Info promises `chaos-mesh`; chaos-lab's target detects whether it is there.
 - **Prometheus in every run's cluster, unless `prometheus=false` or `prometheus-endpoint` names
-  another.** kind-compose-provider's manifest (server only, cAdvisor every 5s, in memory), applied
+  another.** kind-compose-provider's `pkg/prometheus` manifest, labeled `managed-by: k3s-provider`
+  (server only, cAdvisor every 5s, in memory), applied
   before Chaos Mesh and waited for after it, so the two start together, and until it holds a
   container's CPU: ready is not scraped. The descriptor names it `monitoring/prometheus:web`.
 - **The stand-ins are kind-aws's, through its CLI.** `services=<kind-aws.yml>` runs `kind-aws services
@@ -128,8 +127,10 @@ the manifests its options name or the scenario's compose project, and answers wi
 
 - Go, gofumpt, golangci-lint v2 via the pre-commit hook (never by hand); SPDX header on every
   `.go` file. American English, no em dashes in prose.
-- chaos-lab is required at a released tag (`go get github.com/blairham/chaos-lab@vX.Y.Z`). Never
-  add a local `replace`: CI cannot resolve it.
+- chaos-lab and kind-compose-provider are required at released tags (`go get
+  github.com/blairham/chaos-lab@vX.Y.Z`, the same for kind-compose-provider). Never add a local
+  `replace`: CI cannot resolve it. A fix to Chaos Mesh, Prometheus or the services endpoints is made in
+  kind-compose-provider's `pkg/`, released, and taken here with a bump.
 - The k3s image is pinned by tag and digest (`k3s.Image`); Renovate moves it.
 - The baseline's synced files (`.golangci.yml`, `.pre-commit-config.yaml`, `.gitleaks.toml`,
   `.yamllint.yml`, `.editorconfig`, `.github/renovate.json5`, `.github/CODEOWNERS`, the Scorecard and

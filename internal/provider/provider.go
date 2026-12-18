@@ -28,6 +28,9 @@ import (
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
 	sdk "github.com/blairham/chaos-lab/sdk/go/provider"
+	"github.com/blairham/kind-compose-provider/pkg/chaosmesh"
+	"github.com/blairham/kind-compose-provider/pkg/prometheus"
+	"github.com/blairham/kind-compose-provider/pkg/services"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -36,14 +39,11 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 
-	"github.com/blairham/k3s-provider/internal/chaosmesh"
 	"github.com/blairham/k3s-provider/internal/k3s"
 	"github.com/blairham/k3s-provider/internal/kindaws"
 	"github.com/blairham/k3s-provider/internal/kube"
 	"github.com/blairham/k3s-provider/internal/kubeconfig"
-	"github.com/blairham/k3s-provider/internal/prometheus"
 	"github.com/blairham/k3s-provider/internal/registry"
-	"github.com/blairham/k3s-provider/internal/services"
 )
 
 // Name is the provider's name: chaos-lab runs it as `-provider k3s`.
@@ -103,8 +103,8 @@ type Provider struct {
 	// Kube reaches a cluster; nil uses client-go.
 	Kube func(*rest.Config) (Kube, error)
 	// InstallChaosMesh installs Chaos Mesh into a run's cluster; nil uses
-	// Helm's Go SDK.
-	InstallChaosMesh func(ctx context.Context, c chaosmesh.Cluster, version, cacheDir string) error
+	// Helm's Go SDK (kind-compose-provider's chaosmesh.Ensure).
+	InstallChaosMesh func(ctx context.Context, c chaosmesh.Cluster, o chaosmesh.Options) error
 	// KindAWS makes the runner for a kind-aws binary; nil runs the real CLI.
 	KindAWS func(bin string) KindAWS
 	// KindCompose makes the runner for a kind-compose binary; nil runs the
@@ -449,7 +449,7 @@ func (p *Provider) installServices(
 func (p *Provider) addons(ctx context.Context, kc Kube, runID string, o options, pr sdk.Progress) error {
 	installProm := o.prometheus && o.promEndpoint == ""
 	if installProm {
-		if err := applyManifest(ctx, kc, prometheus.Namespace, prometheus.Manifest); err != nil {
+		if err := applyManifest(ctx, kc, prometheus.Namespace, prometheus.Manifest(owner)); err != nil {
 			return fmt.Errorf("prometheus: %w", err)
 		}
 	}
@@ -488,16 +488,37 @@ func (p *Provider) chaosMesh(ctx context.Context, runID, version string, pr sdk.
 	}
 	install := p.InstallChaosMesh
 	if install == nil {
-		install = chaosmesh.Install
+		install = func(ctx context.Context, c chaosmesh.Cluster, o chaosmesh.Options) error {
+			_, err := chaosmesh.Ensure(ctx, c, o)
+			return err
+		}
 	}
 	pr.Step("installing Chaos Mesh " + version)
 	start := time.Now()
 	c := chaosmesh.Cluster{Kubeconfig: p.kubeconfigPath(runID), Context: k3s.Name(runID)}
-	if err := install(ctx, c, version, filepath.Join(p.CacheDir, "helm")); err != nil {
+	if err := install(ctx, c, chaosMeshOptions(version, filepath.Join(p.CacheDir, "helm"))); err != nil {
 		return err
 	}
 	pr.Step(fmt.Sprintf("Chaos Mesh %s ready in %s", version, time.Since(start).Round(time.Second)))
 	return nil
+}
+
+// k3sContainerd is k3s's containerd socket. It is not containerd's default,
+// so a chaos-daemon left at the chart's default finds no runtime and cannot
+// reach a container to kill or stress.
+const k3sContainerd = "/run/k3s/containerd/containerd.sock"
+
+// owner labels what the provider applies (the shared Prometheus manifest).
+const owner = "k3s-provider"
+
+// chaosMeshOptions are a run's Chaos Mesh install: k3s's containerd, and one
+// controller where the chart runs three for availability (a run's cluster is
+// one node, and lives minutes). The daemon goes on every node: there is one.
+func chaosMeshOptions(version, cacheDir string) chaosmesh.Options {
+	return chaosmesh.Options{
+		Version: version, CacheDir: cacheDir, SocketPath: k3sContainerd, ControllerReplicas: 1,
+		Daemon: chaosmesh.DaemonEverywhere,
+	}
 }
 
 // describe is the environment chaos-lab gets.
