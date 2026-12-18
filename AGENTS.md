@@ -147,10 +147,12 @@ the manifests its options name or the scenario's compose project, and answers wi
 - `pr-title.yml` requires a Conventional Commit title: it is the changelog entry and the bump.
 - Releases are release-please's (`release-please.yml`): merging its `chore(main): release X.Y.Z`
   pull request tags and calls `release.yml`, which runs `go-release.yml`: archives, a signed
-  `checksums.txt`, provenance, and the bottled Homebrew formula in `blairham/homebrew-tap`
-  (`homebrew_bottles:`, from the `blairham/goreleaser` fork). The first release is `v0.0.0`. No image.
+  `checksums.txt` and provenance. `publish-plugin.yml` then publishes the release as the signed
+  chaos-lab plugin `ghcr.io/blairham/chaos-lab/provider/k3s`, which is how users get it; there is no
+  Homebrew formula.
+  The first release is `v0.0.0`. No image.
 - The repository needs the same settings as kind-compose-provider: the `RELEASE_APP_CLIENT_ID`
-  variable, the `RELEASE_APP_PRIVATE_KEY` and `HOMEBREW_TAP_TOKEN` secrets, private vulnerability
+  variable, the `RELEASE_APP_PRIVATE_KEY` secret, private vulnerability
   reporting, and a `main` ruleset requiring the CI, CodeQL and PR title checks.
 
 ## Testing
