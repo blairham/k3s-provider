@@ -3,7 +3,7 @@ name: Release
 # A release is release-please's: merging its release pull request tags vX.Y.Z
 # and calls this workflow (release-please.yml), which releases through
 # blairham/.github's go-release.yml: GoReleaser publishes the k3s-provider
-# archives and the Homebrew formula (a source build plus bottles), signs
+# archives (also published as a chaos-lab plugin by publish-plugin.yml), signs
 # checksums.txt with keyless cosign, and attests build provenance for every
 # archive. The notes are the tag's CHANGELOG.md section,
 # which release-please wrote. The signing identity is go-release.yml itself;
@@ -66,19 +66,14 @@ jobs:
     needs: version
     permissions:
       contents: write # the GitHub release and its assets
-      packages: write # the homebrew bottles on ghcr.io
+      packages: write # go-release.yml asks for it; nothing here pushes images
       id-token: write # keyless cosign and provenance signing
       attestations: write # store the provenance in the repository's attestations
     uses: blairham/.github/.github/workflows/go-release.yml@c967c74c992b06535864324f11ac4ac1e4fc09c1 # v0.0.5
     with:
       tag: ${{ inputs.tag }}
       snapshot: ${{ inputs.dry-run == true }}
-      # blairham/goreleaser at goreleaser/goreleaser#7342's head (branch homebrew-bottles,
-      # 2026-12-16), for homebrew_bottles.
-      goreleaser-ref: 5463631fcd3f22f34fc43f3fa39c2755e64460f7
     secrets:
-      # A token with contents:write on blairham/homebrew-tap.
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
       MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
       MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}

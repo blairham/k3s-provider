@@ -29,8 +29,9 @@ env:
   PLUGIN_REGISTRY: github.com/blairham/plugin-registry/cmd/plugin-registry@v0.0.0
   ADDRESS: blairham/chaos-lab/provider/k3s
   BINARY: k3s-provider
-  # The plugin's archives among the release's assets (it also has Homebrew
-  # bottles and the source tarball), as .goreleaser.yaml names them.
+  # The plugin's archives among the release's assets (releases before the
+  # registry also carry Homebrew bottles and a source tarball), as
+  # .goreleaser.yaml names them.
   ARCHIVES: '^k3s-provider_(Darwin|Linux)_(x86_64|arm64)\.tar\.gz$'
   PROTOCOL: '1' # chaos-lab's provider handshake ProtocolVersion
 

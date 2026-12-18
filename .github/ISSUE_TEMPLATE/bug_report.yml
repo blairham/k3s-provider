@@ -29,14 +29,14 @@ body:
         - manifests and components (what the descriptor says)
         - provider options (-provider-opt)
         - the list or teardown command
-        - Homebrew formula
+        - installing it (the chaos-lab plugin registry)
     validations:
       required: true
   - type: input
     id: env
     attributes:
       label: Operating system, architecture, container runtime and install method
-      description: e.g. macOS 15 arm64 / colima 0.9 / Homebrew; Ubuntu 24.04 amd64 / Docker 29 / go install
+      description: e.g. macOS 15 arm64 / colima 0.9 / chaos-lab init; Ubuntu 24.04 amd64 / Docker 29 / go install
     validations:
       required: true
   - type: textarea

@@ -72,34 +72,6 @@ snapshot:
 # list. Do not set `changelog.disable`: it skips the stage that reads
 # --release-notes too.
 
-# A formula, not a cask: it builds from the source archive below
-# (`brew install -s`) and pours bottles made from the release's darwin and
-# linux binaries. homebrew_bottles comes from blairham/goreleaser
-# (goreleaser/goreleaser#7342), which release.yml selects with goreleaser-ref;
-# official GoReleaser rejects this key.
-homebrew_bottles:
-  - name: k3s-provider
-    ids:
-      - k3s-provider
-    repository:
-      owner: blairham
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    homepage: https://github.com/blairham/k3s-provider
-    description: chaos-lab provider that runs chaos scenarios against a k3s cluster in one container
-    license: Apache-2.0
-    # Bottles live on ghcr.io, so Homebrew reads their manifests.
-    bottles:
-      github_packages: blairham/k3s-provider
-    # A prerelease does not move the formula.
-    skip_upload: auto
-    test: |
-      system "#{bin}/k3s-provider", "version"
-
-# The tarball the formula's `url` points at, for building from source.
-source:
-  enabled: true
-
 release:
   draft: false
   replace_existing_draft: true
