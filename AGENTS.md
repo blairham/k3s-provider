@@ -34,7 +34,9 @@ the manifests its options name or the scenario's compose project, and answers wi
   user's.
 - `internal/kube/`: inside the cluster: wait for the API and a Ready node, the run's namespace,
   server-side apply, and waiting for workloads.
-- `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code. `pin/` holds the
+- `internal/kindaws/`: a run's services as a kind-compose project with one `provider: kind-aws`
+  target, its `kind-aws.yml` the services file adopting the run's context (`Target`). Never kind-aws's
+  code, and never its CLI. `pin/` holds the
   `kind-compose.yml` and `kind-compose.lock` that pin the kind-aws release it runs; to move it, run
   `kind-compose update` there and commit both. The lock must pin every platform (`TestTheLockPinsEveryPlatform`):
   kind-compose in CI will not add one.
@@ -120,11 +122,14 @@ the manifests its options name or the scenario's compose project, and answers wi
   (server only, cAdvisor every 5s, in memory), applied
   before Chaos Mesh and waited for after it, so the two start together, and until it holds a
   container's CPU: ready is not scraped. The descriptor names it `monitoring/prometheus:web`.
-- **The stand-ins are kind-aws's, through its CLI, at the release this provider pins.** The CLI is
-  `kind-compose plugin exec kind-aws`, run in `$XDG_STATE_HOME/k3s-provider/kind-aws` where
-  `kindaws.Pinned` writes the lock: kind-compose fetches the signed plugin and verifies it, so no
-  kind-aws is installed. The `kind-aws` option names a binary to run instead. `services=<kind-aws.yml>` runs `kind-aws services
-  install` against the run's own kubeconfig, context and namespace, after the add-ons and before the
+- **The stand-ins are kind-aws's, through kind-compose's kind-aws target, at the release this
+  provider pins** (kind-compose's `docs/design-target-providers.md`). `kindaws.Target` writes a project
+  in `runs/<run id>.kind-aws` (removed with the record): the pinned lock, an empty compose file, and a
+  `provider: kind-aws` target in the run's namespace whose `kind-aws.yml` is the services file plus the
+  run's `context:` and `kubeconfig:`, then runs `kind-compose up -d` there with its state beside it.
+  kind-compose fetches the signed plugin and verifies it, so no kind-aws is installed. The `kind-aws`
+  option names a binary that kind-compose runs instead, as a dev override (`dev.yml`). The install runs
+  against the run's own kubeconfig, context and namespace, after the add-ons and before the
   manifests. On k3s kind-aws writes the AWS names to `coredns-custom`, not the Corefile. The endpoints
   come from the instance (its `kind-aws-services` ConfigMap and `kind-aws-ca` Secret), never re-derived.
   The config and the binary are checked before the cluster starts. Nothing is uninstalled.

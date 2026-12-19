@@ -81,7 +81,7 @@ kept run.
 | `prometheus` | install Prometheus: `true` (default) or `false` |
 | `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
 | `services` | a `kind-aws.yml` whose `rds`, `elasticache` and `msk` sections to install |
-| `kind-aws` | a kind-aws binary to run instead of the pinned one (v0.4.0 or later); unset, the provider runs the kind-aws release it pins, through kind-compose |
+| `kind-aws` | a kind-aws binary (v0.10.0 or later) for kind-compose to run as its kind-aws target instead of the pinned release, as a dev override; unset, the release the provider pins |
 
 Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
 service names, are errors.
@@ -90,8 +90,8 @@ service names, are errors.
 replication group (TLS checked against its primary endpoint name, its AUTH token) and `kafka` its first
 MSK cluster at its real broker names, on its most guarded open listener (SASL/SCRAM with the first
 `scramSecrets` user, else TLS, else plaintext), exactly as in kind-compose-provider's local mode. They go
-in before your manifests, so your pods find them by their AWS names. `kind-aws services install` has no
-S3 or Pod Identity; the run says so when the file declares them.
+in before your manifests, so your pods find them by their AWS names. kind-aws's services layer has no
+S3 or Pod Identity here; the run says so when the file declares them.
 
 **Compose projects.** A scenario's own environment files win, then the environment it declares, then
 `file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose
@@ -131,10 +131,11 @@ instead, `chaos-lab dev link chaos-lab/provider/k3s <checkout>`; `make install` 
 `$(go env GOPATH)/bin`, which chaos-lab finds on `PATH` when the project does not require the
 provider.
 
-Compose projects (a scenario's own environment, or `file`) and `services` need kind-compose v0.6.0 or later
-(`blairham/tap/kind-compose`). `services` needs no kind-aws install: kind-compose fetches the signed
-kind-aws plugin this provider's release pins (`internal/kindaws/pin/kind-compose.lock`), verifies it,
-and runs it as kind-aws's CLI.
+Compose projects (a scenario's own environment, or `file`) need kind-compose v0.6.0 or later, and `services`
+v0.7.0 or later (`blairham/tap/kind-compose`). `services` needs no kind-aws install: the provider writes a
+kind-compose project whose one target is kind-aws's target provider, adopting the run's cluster by its
+context, and kind-compose fetches the signed kind-aws plugin this provider's release pins
+(`internal/kindaws/pin/kind-compose.lock`), verifies it, and has it install the services.
 
 It needs a docker daemon: the one `DOCKER_HOST` names,
 else the docker CLI's current context (colima, OrbStack, Rancher Desktop, Docker Desktop). Releases

@@ -305,11 +305,10 @@ func (p *Provider) checkServices(o options) error {
 		if _, err := exec.LookPath(o.kindAWS); err != nil {
 			return fmt.Errorf("provider option %s=%s: %w", optKindAWS, o.kindAWS, err)
 		}
-		return nil
 	}
 	if _, err := exec.LookPath(o.kindCompose); err != nil {
 		return fmt.Errorf(
-			"provider option %s needs kind-compose v0.6.0 or later, which runs the kind-aws this provider pins: %w",
+			"provider option %s needs kind-compose v0.7.0 or later, which runs it through its kind-aws target: %w",
 			optServices,
 			err,
 		)
@@ -431,12 +430,12 @@ func (p *Provider) installServices(
 	if left := cfg.NotInstalled(); len(left) > 0 {
 		pr.Step("not installed, kind-aws services has no such stand-ins: " + strings.Join(left, ", "))
 	}
-	ka, err := p.kindAWS(o)
+	ka, err := p.kindAWS(o, runID)
 	if err != nil {
 		return nil, err
 	}
 	name := k3s.Name(runID)
-	pr.Step(fmt.Sprintf("kind-aws services install -context %s -namespace %s", name, runID))
+	pr.Step(fmt.Sprintf("kind-compose up: kind-aws target on %s, namespace %s", name, runID))
 	start := time.Now()
 	if ierr := ka.ServicesInstall(ctx, p.kubeconfigPath(runID), name, runID, o.services,
 		func(l string) { pr.Log("kind-aws", l) }); ierr != nil {
@@ -599,15 +598,22 @@ func (p *Provider) Teardown(ctx context.Context, req *sdk.TeardownRequest, pr sd
 	return p.dropRecord(runID)
 }
 
-// kindAWS is the kind-aws a run's services install runs: the kind-aws option's
-// binary when it names one, else the release internal/kindaws pins, through
-// kind-compose (its lock is written under the state dir).
-func (p *Provider) kindAWS(o options) (KindAWS, error) {
+// kindAWS installs a run's services: kind-compose's kind-aws target, at the
+// release internal/kindaws pins, or the kind-aws option's binary as a dev
+// override of it. Its project is the run's, removed with the run's record.
+func (p *Provider) kindAWS(o options, runID string) (KindAWS, error) {
 	if p.KindAWS != nil {
 		return p.KindAWS(o.kindAWS), nil
 	}
+	dev := ""
 	if o.kindAWS != "" {
-		return kindaws.CLI{Bin: o.kindAWS}, nil
+		var err error
+		if dev, err = exec.LookPath(o.kindAWS); err != nil {
+			return nil, err
+		}
+		if dev, err = filepath.Abs(dev); err != nil {
+			return nil, err
+		}
 	}
-	return kindaws.Pinned(filepath.Join(p.StateDir, "kind-aws"), o.kindCompose)
+	return kindaws.Target{KindCompose: o.kindCompose, Dir: p.runPath(runID, kindAWSProject), Dev: dev}, nil
 }
