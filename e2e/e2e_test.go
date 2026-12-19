@@ -57,7 +57,8 @@ func TestNothingToNothing(t *testing.T) {
 	if root == "" || provider == "" {
 		t.Skip("E2E_CHAOS_LAB_ROOT and E2E_PROVIDER are unset; run `make e2e`")
 	}
-	for _, bin := range []string{"kind-aws", "kind-compose"} {
+	// kind-compose also runs the kind-aws the provider pins.
+	for _, bin := range []string{"kind-compose"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Fatalf("the scenarios need %s on PATH: %v", bin, err)
 		}
@@ -70,6 +71,7 @@ func TestNothingToNothing(t *testing.T) {
 	t.Setenv("KUBECONFIG", kc)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data")) // kind-compose's plugin cache
 
 	// chaos-lab finds the provider as k3s-provider on PATH.
 	bin := filepath.Join(dir, "bin")

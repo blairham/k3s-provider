@@ -301,8 +301,18 @@ func (p *Provider) checkServices(o options) error {
 	if p.KindAWS != nil {
 		return nil
 	}
-	if _, err := exec.LookPath(o.kindAWS); err != nil {
-		return fmt.Errorf("provider option %s needs kind-aws: %w", optServices, err)
+	if o.kindAWS != "" {
+		if _, err := exec.LookPath(o.kindAWS); err != nil {
+			return fmt.Errorf("provider option %s=%s: %w", optKindAWS, o.kindAWS, err)
+		}
+		return nil
+	}
+	if _, err := exec.LookPath(o.kindCompose); err != nil {
+		return fmt.Errorf(
+			"provider option %s needs kind-compose v0.6.0 or later, which runs the kind-aws this provider pins: %w",
+			optServices,
+			err,
+		)
 	}
 	return nil
 }
@@ -421,9 +431,9 @@ func (p *Provider) installServices(
 	if left := cfg.NotInstalled(); len(left) > 0 {
 		pr.Step("not installed, kind-aws services has no such stand-ins: " + strings.Join(left, ", "))
 	}
-	var ka KindAWS = kindaws.CLI{Bin: o.kindAWS}
-	if p.KindAWS != nil {
-		ka = p.KindAWS(o.kindAWS)
+	ka, err := p.kindAWS(o)
+	if err != nil {
+		return nil, err
 	}
 	name := k3s.Name(runID)
 	pr.Step(fmt.Sprintf("kind-aws services install -context %s -namespace %s", name, runID))
@@ -587,4 +597,17 @@ func (p *Provider) Teardown(ctx context.Context, req *sdk.TeardownRequest, pr sd
 		return errors.Join(errs...)
 	}
 	return p.dropRecord(runID)
+}
+
+// kindAWS is the kind-aws a run's services install runs: the kind-aws option's
+// binary when it names one, else the release internal/kindaws pins, through
+// kind-compose (its lock is written under the state dir).
+func (p *Provider) kindAWS(o options) (KindAWS, error) {
+	if p.KindAWS != nil {
+		return p.KindAWS(o.kindAWS), nil
+	}
+	if o.kindAWS != "" {
+		return kindaws.CLI{Bin: o.kindAWS}, nil
+	}
+	return kindaws.Pinned(filepath.Join(p.StateDir, "kind-aws"), o.kindCompose)
 }

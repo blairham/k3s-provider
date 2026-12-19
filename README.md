@@ -81,7 +81,7 @@ kept run.
 | `prometheus` | install Prometheus: `true` (default) or `false` |
 | `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
 | `services` | a `kind-aws.yml` whose `rds`, `elasticache` and `msk` sections to install |
-| `kind-aws` | the kind-aws binary (default: `kind-aws` on `PATH`; v0.4.0 or later) |
+| `kind-aws` | a kind-aws binary to run instead of the pinned one (v0.4.0 or later); unset, the provider runs the kind-aws release it pins, through kind-compose |
 
 Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
 service names, are errors.
@@ -131,8 +131,10 @@ instead, `chaos-lab dev link chaos-lab/provider/k3s <checkout>`; `make install` 
 `$(go env GOPATH)/bin`, which chaos-lab finds on `PATH` when the project does not require the
 provider.
 
-Compose projects (a scenario's own environment, or `file`) also need `blairham/tap/kind-compose`, and
-`services` needs `blairham/tap/kind-aws`.
+Compose projects (a scenario's own environment, or `file`) and `services` need kind-compose v0.6.0 or later
+(`blairham/tap/kind-compose`). `services` needs no kind-aws install: kind-compose fetches the signed
+kind-aws plugin this provider's release pins (`internal/kindaws/pin/kind-compose.lock`), verifies it,
+and runs it as kind-aws's CLI.
 
 It needs a docker daemon: the one `DOCKER_HOST` names,
 else the docker CLI's current context (colima, OrbStack, Rancher Desktop, Docker Desktop). Releases
@@ -141,7 +143,7 @@ are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`
 
 ## Test
 
-`make test` needs no docker. With kind-aws and kind-compose on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
+`make test` needs no docker. With kind-compose on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
 `CPUStressStaysReady`, `RedisRoundTrip`, `KafkaRoundTrip`, `DeclaredEnvironmentRecovery`, and
 `HardKillRecovery` on an image the run builds, in container mode, each from nothing back to nothing, and fails if a run did not pass, if
 its pods were replaced rather than restarted in place (the kill did not go through Chaos Mesh), or

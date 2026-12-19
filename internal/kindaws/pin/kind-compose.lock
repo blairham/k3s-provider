@@ -1,0 +1,19 @@
+plugins:
+  ghcr.io/blairham/kind-compose/provider/kind-aws:
+    version: 0.9.0
+    constraint: ~> 0.9
+    digest: sha256:8f85ab0871ef0afd6324e8112c330e0f8c9c5901187846c27792e7720ddd74cf
+    platforms:
+      darwin/amd64: sha256:56ccf51d5ae4b508e14ff78b60cfa0ccb1addd98774d8ac25bc84f38ec518f64
+      darwin/arm64: sha256:eb1688130f8cf028df84f9bb7abf7b696f1e627df7db5389de33dd0d990347c1
+      linux/amd64: sha256:7db8cf148da785dc9a818e85700d0b7f7941e32b9310cb3397324e9f7e573b96
+      linux/arm64: sha256:e659355d9cd1538a2f7c6accd1bf597a3445496f6f2b8bbef21903bd399a9c8c
+    signer:
+      issuer: https://token.actions.githubusercontent.com
+      identity: https://github.com/blairham/kind-aws/.github/workflows/publish-plugin.yml@refs/tags/v0.9.0
+platforms:
+  - darwin/amd64
+  - darwin/arm64
+  - linux/amd64
+  - linux/arm64
+version: 1

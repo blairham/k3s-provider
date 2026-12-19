@@ -528,6 +528,12 @@ func TestServices(t *testing.T) {
 	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("a missing kind-aws: %v, want InvalidArgument", err)
 	}
+	delete(req.Options, "kind-aws")
+	req.Options["kind-compose"] = filepath.Join(dir, "no-kind-compose")
+	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument ||
+		!strings.Contains(err.Error(), "kind-compose v0.6.0") {
+		t.Errorf("the pinned kind-aws with no kind-compose: %v, want InvalidArgument naming kind-compose", err)
+	}
 	if len(d.started) != started {
 		t.Error("a refused run started a cluster")
 	}

@@ -17,7 +17,7 @@ the manifests its options name or the scenario's compose project, and answers wi
 | `make build` | `build/k3s-provider` |
 | `make install` | `go install` it, where chaos-lab finds it on PATH |
 | `make test` | `go test -race ./...` (no docker) |
-| `make e2e` | seven chaos-lab scenario runs in container mode, nothing to nothing (docker, kind-aws and kind-compose on PATH, about ten minutes) |
+| `make e2e` | seven chaos-lab scenario runs in container mode, nothing to nothing (docker and kind-compose on PATH, about ten minutes) |
 | `make docs` | regenerate `docs/cli.md` |
 
 ## Structure
@@ -34,7 +34,10 @@ the manifests its options name or the scenario's compose project, and answers wi
   user's.
 - `internal/kube/`: inside the cluster: wait for the API and a Ready node, the run's namespace,
   server-side apply, and waiting for workloads.
-- `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code.
+- `internal/kindaws/`: the kind-aws CLI (`services install`). Never kind-aws's code. `pin/` holds the
+  `kind-compose.yml` and `kind-compose.lock` that pin the kind-aws release it runs; to move it, run
+  `kind-compose update` there and commit both. The lock must pin every platform (`TestTheLockPinsEveryPlatform`):
+  kind-compose in CI will not add one.
 - `internal/kc/`: the kind-compose CLI (`config`, `up`, `describe`). Never kind-compose's code.
 - `internal/registry/`: the registry manifest for runs that build images.
 - `internal/run/`: runs another CLI, streaming its output.
@@ -117,7 +120,10 @@ the manifests its options name or the scenario's compose project, and answers wi
   (server only, cAdvisor every 5s, in memory), applied
   before Chaos Mesh and waited for after it, so the two start together, and until it holds a
   container's CPU: ready is not scraped. The descriptor names it `monitoring/prometheus:web`.
-- **The stand-ins are kind-aws's, through its CLI.** `services=<kind-aws.yml>` runs `kind-aws services
+- **The stand-ins are kind-aws's, through its CLI, at the release this provider pins.** The CLI is
+  `kind-compose plugin exec kind-aws`, run in `$XDG_STATE_HOME/k3s-provider/kind-aws` where
+  `kindaws.Pinned` writes the lock: kind-compose fetches the signed plugin and verifies it, so no
+  kind-aws is installed. The `kind-aws` option names a binary to run instead. `services=<kind-aws.yml>` runs `kind-aws services
   install` against the run's own kubeconfig, context and namespace, after the add-ons and before the
   manifests. On k3s kind-aws writes the AWS names to `coredns-custom`, not the Corefile. The endpoints
   come from the instance (its `kind-aws-services` ConfigMap and `kind-aws-ca` Secret), never re-derived.
@@ -142,7 +148,7 @@ the manifests its options name or the scenario's compose project, and answers wi
 - `ci.yml` calls `blairham/.github`'s `go-ci.yml` (Pre-commit, Build and test on Ubuntu and macOS,
   Fuzz); its checks report as `CI / <job>`.
 - `e2e.yml` runs `make e2e` on an amd64 runner for every pull request, every push to `main` and
-  weekly, with the chaos-lab version `go.mod` requires and pinned kind-aws and kind-compose releases
+  weekly, with the chaos-lab version `go.mod` requires and a pinned kind-compose release (kind-aws is the one `internal/kindaws/pin` pins)
   (bumped in the workflow by hand). It fails if the test skipped.
 - `pr-title.yml` requires a Conventional Commit title: it is the changelog entry and the bump.
 - Releases are release-please's (`release-please.yml`): merging its `chore(main): release X.Y.Z`
