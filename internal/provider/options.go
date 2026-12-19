@@ -21,7 +21,7 @@ const (
 	optProm      = "prometheus"          // install Prometheus: true (default) or false
 	optPromAt    = "prometheus-endpoint" // a Prometheus to read instead: <ns>/<service>:<port> or a URL
 	optServices  = "services"            // a kind-aws config: its rds, elasticache and msk stand-ins
-	optKindAWS   = "kind-aws"            // the kind-aws binary
+	optKindAWS   = "kind-aws"            // a kind-aws binary to run instead of the pinned one
 	optFile      = "file"                // compose files to deploy with kind-compose, comma-separated
 	optKC        = "kind-compose"        // the kind-compose binary
 	prefSelector = "component."          // component.<name>=<key>=<value>[,<key>=<value>...]
@@ -60,7 +60,7 @@ func parseOptions(opts map[string]string, base string) (options, error) {
 		components:  map[string]*component{},
 		chaosMesh:   true,
 		prometheus:  true,
-		kindAWS:     "kind-aws",
+		kindAWS:     "", // the kind-aws internal/kindaws pins, through kind-compose
 		kindCompose: "kind-compose",
 	}
 	keys := make([]string, 0, len(opts))

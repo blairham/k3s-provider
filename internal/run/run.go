@@ -23,7 +23,14 @@ const tailLines = 10
 // (when not nil) with every line it writes to stdout or stderr, and returns
 // its error with the last lines it wrote.
 func Stream(ctx context.Context, line func(string), env []string, bin string, args ...string) error {
+	return StreamIn(ctx, "", line, env, bin, args...)
+}
+
+// StreamIn is Stream with the command run in dir (this process's own
+// working directory when empty).
+func StreamIn(ctx context.Context, dir string, line func(string), env []string, bin string, args ...string) error {
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // a binary the options name
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	// A canceled command is killed, but its own children can hold the pipe.
 	cmd.WaitDelay = 5 * time.Second
