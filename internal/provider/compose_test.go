@@ -203,3 +203,19 @@ func TestTeardownAfterAFailedUp(t *testing.T) {
 		t.Errorf("images removed %q", d.images)
 	}
 }
+
+// Teardown removes the services' kind-compose project with the run's other
+// files: its state names the run's cluster, which is gone.
+func TestTeardownRemovesTheServicesProject(t *testing.T) {
+	p, _, _, _ := composeProvider(t, built)
+	dir := p.runPath("chaos-s", kindAWSProject)
+	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Teardown(t.Context(), &chaos.TeardownRequest{RunId: "chaos-s"}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s survived Teardown (%v)", dir, err)
+	}
+}

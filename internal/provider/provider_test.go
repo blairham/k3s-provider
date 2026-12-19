@@ -531,9 +531,16 @@ func TestServices(t *testing.T) {
 	delete(req.Options, "kind-aws")
 	req.Options["kind-compose"] = filepath.Join(dir, "no-kind-compose")
 	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument ||
-		!strings.Contains(err.Error(), "kind-compose v0.6.0") {
+		!strings.Contains(err.Error(), "kind-compose v0.7.0") {
 		t.Errorf("the pinned kind-aws with no kind-compose: %v, want InvalidArgument naming kind-compose", err)
 	}
+	// A kind-aws binary still runs through kind-compose, as a dev override.
+	req.Options["kind-aws"] = os.Args[0]
+	if _, err := p.Provision(t.Context(), req, s); status.Code(err) != codes.InvalidArgument ||
+		!strings.Contains(err.Error(), "kind-compose v0.7.0") {
+		t.Errorf("a kind-aws binary with no kind-compose: %v, want InvalidArgument naming kind-compose", err)
+	}
+	delete(req.Options, "kind-aws")
 	if len(d.started) != started {
 		t.Error("a refused run started a cluster")
 	}
