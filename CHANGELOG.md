@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/blairham/k3s-provider/compare/v0.2.0...v0.3.0) (2026-12-19)
+
+
+### Added
+
+* run the kind-aws this release pins, through kind-compose ([#22](https://github.com/blairham/k3s-provider/issues/22)) ([51bb053](https://github.com/blairham/k3s-provider/commit/51bb053796b7f9d21189e1d2d17b071a8ce528c8))
+
 ## [0.2.0](https://github.com/blairham/k3s-provider/compare/v0.1.0...v0.2.0) (2026-12-18)
 
 
