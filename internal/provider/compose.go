@@ -45,6 +45,8 @@ type composeProject struct {
 	// images are the names docker gives what it builds for the run alone; a
 	// service that names its own image: keeps it, as with docker compose.
 	images []string
+	// model is the project as kind-compose config resolves it.
+	model *kc.Model
 	// builds is set when the project builds any image, so needs a registry.
 	builds bool
 }
@@ -88,6 +90,7 @@ func (p *Provider) compose(
 	if err != nil {
 		return nil, err
 	}
+	proj.model = m
 	if cerr := proj.readImages(m); cerr != nil {
 		return nil, cerr
 	}
@@ -224,6 +227,11 @@ func (p *Provider) deployCompose(
 	proj.Config = p.runPath(runID, composeConfig)
 	if uerr := os.WriteFile(proj.Config, b, 0o600); uerr != nil {
 		return uerr
+	}
+	if o.services != "" {
+		if kerr := p.composeKeys(runID, proj, o.services, pr); kerr != nil {
+			return kerr
+		}
 	}
 	run := p.kindCompose(o.kindCompose)
 	pr.Step("kind-compose up " + runID)

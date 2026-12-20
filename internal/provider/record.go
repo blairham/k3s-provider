@@ -49,10 +49,11 @@ func (p *Provider) recordPath(runID string) string {
 
 // What a run with a compose project keeps beside its record.
 const (
-	composeFile    = ".compose.yaml"     // the scenario's declared environment, rendered
-	composeConfig  = ".kind-compose.yml" // the target: the run's cluster
-	composeState   = ".kind-compose"     // kind-compose's own state for the project
-	kindAWSProject = ".kind-aws"         // the services' kind-compose project (kindaws.Target)
+	composeFile     = ".compose.yaml"     // the scenario's declared environment, rendered
+	composeConfig   = ".kind-compose.yml" // the target: the run's cluster
+	composeState    = ".kind-compose"     // kind-compose's own state for the project
+	composeKeysFile = ".static-keys.yaml" // the compose override giving services their static keys
+	kindAWSProject  = ".kind-aws"         // the services' kind-compose project (kindaws.Target)
 )
 
 // runPath is one of the run's files beside its record.
@@ -125,7 +126,7 @@ func (p *Provider) dropRecord(runID string) error {
 	var errs []error
 	for _, path := range []string{
 		p.kubeconfigPath(runID), p.runPath(runID, composeFile), p.runPath(runID, composeConfig),
-		p.runPath(runID, composeState),
+		p.runPath(runID, composeState), p.runPath(runID, composeKeysFile),
 		p.runPath(runID, kindAWSProject),
 	} {
 		if err := os.RemoveAll(path); err != nil {

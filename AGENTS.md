@@ -139,8 +139,11 @@ the manifests its options name or the scenario's compose project, and answers wi
   before applying, the provider adds to each container of a pod template running as an entry's
   `serviceAccountName` (in the run's namespace: `secretKeyRef` reads only the pod's own) the keys from that
   Secret and the run's STS, S3 and region, each only where the container sets none. Only with `s3:` or an RDS
-  instance with IAM authentication, the cases where kind-aws makes keys. A compose project's services get
-  none yet.
+  instance with IAM authentication, the cases where kind-aws makes keys. A compose project's service running
+  as an entry's `x-kind-compose.serviceAccount` gets the same through `runs/<run id>.static-keys.yaml`, an
+  override layered last that sets `x-kind-compose.secretEnv` (kind-compose v0.9.0). The project is read
+  with `kind-compose config` as YAML: its `--format json` leaves out a service's `x-kind-compose`. kind-aws
+  (0.11.0 and later) creates the entries' ServiceAccounts in the run's namespace.
 
 ## Conventions
 

@@ -5,12 +5,17 @@ package provider
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
+	sdk "github.com/blairham/chaos-lab/sdk/go/provider"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
+
+	"github.com/blairham/k3s-provider/internal/kc"
 )
 
 // k3s has no Pod Identity, so kind-aws gives each podIdentity: entry static
@@ -82,14 +87,10 @@ func readServicesKeys(path string) (servicesKeys, []string, error) {
 // another namespace cannot read the run's Secret, and is left alone). It
 // returns how many templates it changed.
 func giveStaticKeys(objs []*unstructured.Unstructured, ns string, f servicesKeys, sas []string) (int, error) {
-	env := []map[string]any{
-		{keyName: "AWS_ENDPOINT_URL_STS", keyValue: "http://sts." + ns + ".svc.cluster.local"},
-		{keyName: "AWS_REGION", keyValue: f.Region},
-	}
-	if f.S3 != nil {
-		env = append(env, map[string]any{
-			keyName: "AWS_ENDPOINT_URL_S3", keyValue: fmt.Sprintf("http://s3.%s.svc.cluster.local:%d", ns, f.S3.Port),
-		})
+	run := runEnv(ns, f)
+	env := make([]map[string]any, 0, len(run))
+	for _, k := range slices.Sorted(maps.Keys(run)) {
+		env = append(env, map[string]any{keyName: k, keyValue: run[k]})
 	}
 	n := 0
 	for _, u := range objs {
@@ -158,5 +159,95 @@ func podSpecPath(kind string) []string {
 	case "CronJob":
 		return []string{keySpec, "jobTemplate", keySpec, "template", keySpec}
 	}
+	return nil
+}
+
+// composeKeysOverride is the compose override for the project m: each service
+// whose x-kind-compose serviceAccount is one of sas gets its keys from
+// kind-aws-iam by secretEnv (kind-compose v0.9.0), beside the rest of its own
+// x-kind-compose, and AWS_ENDPOINT_URL_STS, AWS_ENDPOINT_URL_S3 (with s3:) and
+// AWS_REGION, each only where the service does not set it. ns is the run's
+// namespace. It returns the override and the services it changes; nil when
+// none runs as an entry's.
+func composeKeysOverride(m *kc.Model, ns string, f servicesKeys, sas []string) ([]byte, []string, error) {
+	env := runEnv(ns, f)
+	out := map[string]any{}
+	var names []string
+	for name, s := range m.Services {
+		sa, _ := s.Ext["serviceAccount"].(string) //nolint:errcheck // absent: not an entry's
+		if sa == "" || !slices.Contains(sas, sa) {
+			continue
+		}
+		out[name] = serviceKeys(s.Environment, s.Ext, ns+"."+sa+".", env)
+		names = append(names, name)
+	}
+	if len(out) == 0 {
+		return nil, nil, nil
+	}
+	slices.Sort(names)
+	b, err := yaml.Marshal(map[string]any{"services": out})
+	return b, names, err
+}
+
+// runEnv is the run's STS, S3 (with s3:) and region, by variable.
+func runEnv(ns string, f servicesKeys) map[string]string {
+	env := map[string]string{
+		"AWS_ENDPOINT_URL_STS": "http://sts." + ns + ".svc.cluster.local",
+		"AWS_REGION":           f.Region,
+	}
+	if f.S3 != nil {
+		env["AWS_ENDPOINT_URL_S3"] = fmt.Sprintf("http://s3.%s.svc.cluster.local:%d", ns, f.S3.Port)
+	}
+	return env
+}
+
+// serviceKeys is one service's override: its own x-kind-compose with the keys
+// (prefix names them in kind-aws-iam) added to its secretEnv, and env, each
+// only where the service does not set the name already.
+func serviceKeys(environment, own map[string]any, prefix string, env map[string]string) map[string]any {
+	ext := maps.Clone(own)
+	secretEnv := map[string]any{}
+	if prev, ok := ext["secretEnv"].(map[string]any); ok {
+		secretEnv = maps.Clone(prev)
+	}
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
+		_, inEnv := environment[k]
+		if _, set := secretEnv[k]; !inEnv && !set {
+			secretEnv[k] = map[string]string{"secret": iamKeysSecret, "key": prefix + k}
+		}
+	}
+	ext["secretEnv"] = secretEnv
+	svcEnv := map[string]string{}
+	for k, v := range env {
+		if _, set := environment[k]; !set {
+			svcEnv[k] = v
+		}
+	}
+	svc := map[string]any{"x-kind-compose": ext}
+	if len(svcEnv) > 0 {
+		svc["environment"] = svcEnv
+	}
+	return svc
+}
+
+// composeKeys layers the run's static keys override over its compose project,
+// last, when a service runs as an entry's ServiceAccount and kind-aws makes
+// keys.
+func (p *Provider) composeKeys(runID string, proj *composeProject, servicesFile string, pr sdk.Progress) error {
+	f, sas, err := readServicesKeys(servicesFile)
+	if err != nil || len(sas) == 0 || proj.model == nil {
+		return err
+	}
+	b, names, err := composeKeysOverride(proj.model, runID, f, sas)
+	if err != nil || b == nil {
+		return err
+	}
+	path := p.runPath(runID, composeKeysFile)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return err
+	}
+	proj.Files = append(proj.Files, path)
+	pr.Step(fmt.Sprintf("static keys from %s for service(s) %s, running as a podIdentity entry's ServiceAccount",
+		iamKeysSecret, strings.Join(names, ", ")))
 	return nil
 }

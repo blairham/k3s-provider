@@ -1,8 +1,8 @@
 # The kind-aws k3s-provider runs: kind-compose resolves, verifies and fetches
 # the version kind-compose.lock pins, and `kind-compose plugin exec kind-aws`
 # runs it. To move it, run `kind-compose update` in this directory (the lock
-# keeps every platform it lists) and commit both files. Before 1.0, "~> 0.10"
-# allows 0.10.x only: change it here to take the next minor version.
+# keeps every platform it lists) and commit both files. Before 1.0, "~> 0.12"
+# allows 0.12.x only: change it here to take the next minor version.
 requires:
   providers:
-    kind-compose/provider/kind-aws: "~> 0.10"
+    kind-compose/provider/kind-aws: "~> 0.12"

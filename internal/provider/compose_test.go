@@ -16,6 +16,8 @@ import (
 	"github.com/blairham/chaos-lab/pkg/chaos"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/yaml"
 
 	"github.com/blairham/k3s-provider/internal/kc"
 )
@@ -26,6 +28,7 @@ type fakeKC struct {
 	upErr  error
 	config string // the kind-compose.yml Up was given
 	file   string // the first compose file's content, at Up
+	last   string // the last compose file's content, at Up
 	up     []kc.Project
 }
 
@@ -38,6 +41,9 @@ func (f *fakeKC) Up(_ context.Context, p kc.Project, _ func(string)) error {
 	f.up = append(f.up, p)
 	cfg, err := os.ReadFile(p.Config)
 	f.config = string(cfg)
+	if b, rerr := os.ReadFile(p.Files[len(p.Files)-1]); rerr == nil {
+		f.last = string(b)
+	}
 	if b, rerr := os.ReadFile(p.Files[0]); rerr == nil {
 		f.file = string(b)
 	}
@@ -217,5 +223,99 @@ func TestTeardownRemovesTheServicesProject(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("%s survived Teardown (%v)", dir, err)
+	}
+}
+
+// A compose service running as a podIdentity entry's ServiceAccount gets its
+// static keys by secretEnv, and the run's endpoints, in an override layered
+// last; the service's own environment and secretEnv win, and a service with
+// no entry's ServiceAccount gets nothing.
+func TestComposeServicesGetTheStaticKeys(t *testing.T) {
+	p, _, k, f := composeProvider(t, `{"services":{
+		"web":{"image":"nginx","environment":{"AWS_REGION":"us-west-2"},
+			"x-kind-compose":{"serviceAccount":"data-sync","secretEnv":{"DB_PASS":{"secret":"db","key":"p"},
+				"AWS_SECRET_ACCESS_KEY":{"secret":"mine","key":"s"}}}},
+		"job":{"image":"busybox","x-kind-compose":{"serviceAccount":"other"}}}}`)
+	k.cs = fake.NewClientset()
+	p.KindAWS = func(string) KindAWS { return &fakeKindAWS{k: k} }
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aws.yml"), []byte(
+		"s3: {buckets: [b]}\npodIdentity: [{namespace: app, serviceAccount: data-sync, roleArn: r}]\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &steps{}
+	if _, err := p.Provision(t.Context(), &chaos.ProvisionRequest{
+		RunId: "chaos-k", WorkDir: dir, Options: map[string]string{"file": "compose.yaml", "services": "aws.yml"},
+	}, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.up) != 1 || len(f.up[0].Files) != 2 || f.up[0].Files[1] != p.runPath("chaos-k", composeKeysFile) {
+		t.Fatalf("up %+v; want the keys override last", f.up)
+	}
+	var o struct {
+		Services map[string]struct {
+			Environment map[string]string `json:"environment"`
+			Ext         struct {
+				SecretEnv      map[string]map[string]string `json:"secretEnv"`
+				ServiceAccount string                       `json:"serviceAccount"`
+			} `json:"x-kind-compose"`
+		} `json:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(f.last), &o); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := o.Services["job"]; ok || len(o.Services) != 1 {
+		t.Errorf("services changed: %v; want web only", o.Services)
+	}
+	web := o.Services["web"]
+	want := map[string]map[string]string{
+		"DB_PASS":               {"secret": "db", "key": "p"},
+		"AWS_ACCESS_KEY_ID":     {"secret": "kind-aws-iam", "key": "chaos-k.data-sync.AWS_ACCESS_KEY_ID"},
+		"AWS_SECRET_ACCESS_KEY": {"secret": "mine", "key": "s"},
+	}
+	if web.Ext.ServiceAccount != "data-sync" || !reflect.DeepEqual(web.Ext.SecretEnv, want) {
+		t.Errorf("web's x-kind-compose = %+v", web.Ext)
+	}
+	if wantEnv := map[string]string{
+		"AWS_ENDPOINT_URL_STS": "http://sts.chaos-k.svc.cluster.local",
+		"AWS_ENDPOINT_URL_S3":  "http://s3.chaos-k.svc.cluster.local:8333",
+	}; !reflect.DeepEqual(web.Environment, wantEnv) {
+		t.Errorf("web's environment = %v, want %v (its own AWS_REGION kept)", web.Environment, wantEnv)
+	}
+	if !strings.Contains(strings.Join(s.lines, "\n"), "static keys from kind-aws-iam for service(s) web") {
+		t.Errorf("nothing says web got keys: %q", s.lines)
+	}
+	if err := p.Teardown(t.Context(), &chaos.TeardownRequest{RunId: "chaos-k"}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(p.StateDir, "runs")); len(left) != 0 {
+		t.Errorf("state left: %v", left)
+	}
+}
+
+// With no s3: and no RDS IAM, kind-aws makes no keys, and the project gets no
+// override.
+func TestComposeNoKeysWithoutS3(t *testing.T) {
+	p, _, k, f := composeProvider(
+		t,
+		`{"services":{"web":{"image":"nginx","x-kind-compose":{"serviceAccount":"data-sync"}}}}`,
+	)
+	k.cs = fake.NewClientset()
+	p.KindAWS = func(string) KindAWS { return &fakeKindAWS{k: k} }
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aws.yml"), []byte(
+		"elasticache: [{primaryEndpoint: master.r.abc.use1.cache.amazonaws.com}]\npodIdentity: [{serviceAccount: data-sync}]\n",
+	),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Provision(t.Context(), &chaos.ProvisionRequest{
+		RunId: "chaos-n", WorkDir: dir, Options: map[string]string{"file": "compose.yaml", "services": "aws.yml"},
+	}, &steps{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.up) != 1 || len(f.up[0].Files) != 1 {
+		t.Errorf("up %+v; want no override", f.up)
 	}
 }

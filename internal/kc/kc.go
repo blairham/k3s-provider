@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"strings"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/blairham/k3s-provider/internal/run"
 )
 
@@ -48,6 +50,11 @@ type Model struct {
 	Services map[string]struct {
 		Image string          `json:"image,omitempty"`
 		Build json.RawMessage `json:"build,omitempty"`
+		// Environment is the service's environment, as docker compose
+		// resolves it: a map of name to value.
+		Environment map[string]any `json:"environment,omitempty"`
+		// Ext is the service's x-kind-compose.
+		Ext map[string]any `json:"x-kind-compose,omitempty"`
 	} `json:"services"`
 }
 
@@ -88,9 +95,11 @@ type CLI struct {
 }
 
 // Model is `kind-compose config`: the project as docker compose resolves it.
+// It reads the YAML: docker compose's JSON leaves out a service's extensions,
+// x-kind-compose among them.
 func (c CLI) Model(ctx context.Context, p Project) (*Model, error) {
 	var m Model
-	if err := c.json(ctx, p, &m, "config", "--format", "json"); err != nil {
+	if err := c.read(ctx, p, &m, func(b []byte, v any) error { return yaml.Unmarshal(b, v) }, "config"); err != nil {
 		return nil, err
 	}
 	if len(m.Services) == 0 {
@@ -107,14 +116,16 @@ func (c CLI) Up(ctx context.Context, p Project, line func(string)) error {
 // Describe is `kind-compose describe`.
 func (c CLI) Describe(ctx context.Context, p Project) (*Description, error) {
 	var d Description
-	if err := c.json(ctx, p, &d, "describe"); err != nil {
+	if err := c.read(ctx, p, &d, json.Unmarshal, "describe"); err != nil {
 		return nil, err
 	}
 	return &d, nil
 }
 
-// json runs a command and reads its stdout into out.
-func (c CLI) json(ctx context.Context, p Project, out any, cmd ...string) error {
+// read runs a command and reads its stdout into out with unmarshal.
+func (c CLI) read(
+	ctx context.Context, p Project, out any, unmarshal func([]byte, any) error, cmd ...string,
+) error {
 	var stdout, stderr bytes.Buffer
 	ex := exec.CommandContext(ctx, c.Bin, p.args(cmd...)...) //nolint:gosec // the kind-compose the options name
 	ex.Env = append(os.Environ(), p.env()...)
@@ -122,7 +133,7 @@ func (c CLI) json(ctx context.Context, p Project, out any, cmd ...string) error 
 	if err := ex.Run(); err != nil {
 		return fmt.Errorf("kind-compose %s: %w: %s", cmd[0], err, strings.TrimSpace(stderr.String()))
 	}
-	if err := json.Unmarshal(stdout.Bytes(), out); err != nil {
+	if err := unmarshal(stdout.Bytes(), out); err != nil {
 		return fmt.Errorf("kind-compose %s: unreadable output: %w", cmd[0], err)
 	}
 	return nil

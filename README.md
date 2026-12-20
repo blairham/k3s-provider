@@ -81,7 +81,7 @@ kept run.
 | `prometheus` | install Prometheus: `true` (default) or `false` |
 | `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
 | `services` | a `kind-aws.yml` whose `rds`, `elasticache`, `msk` and `s3` sections to install, and whose `podIdentity` entries are IAM users for your manifests' pods |
-| `kind-aws` | a kind-aws binary (v0.10.0 or later) for kind-compose to run as its kind-aws target instead of the pinned release, as a dev override; unset, the release the provider pins |
+| `kind-aws` | a kind-aws binary (v0.12.0 or later) for kind-compose to run as its kind-aws target instead of the pinned release, as a dev override; unset, the release the provider pins |
 
 Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
 service names, are errors.
@@ -99,8 +99,11 @@ is an IAM user with static keys in the run's `kind-aws-iam` Secret, its grants (
 provider hands the keys to your manifests: every container of a pod template that runs as an entry's
 `serviceAccountName`, in the run's namespace, gets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from that
 Secret, and `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL_S3` (with `s3:`) and `AWS_REGION`, each only where the
-container does not set it. The run's STS answers for them as `user/<run id>.<serviceAccount>`. Create the
-ServiceAccount in your manifests.
+container does not set it. A compose project's service gets the same when its
+`x-kind-compose: {serviceAccount: <name>}` is an entry's, through an override the run layers last (its keys by
+`x-kind-compose.secretEnv`, so kind-compose v0.9.0 or later; the service's own `environment` and `secretEnv`
+win). The run's STS answers for them as `user/<run id>.<serviceAccount>`. kind-aws creates each entry's
+ServiceAccount in the run's namespace when it does not exist.
 
 **Compose projects.** A scenario's own environment files win, then the environment it declares, then
 `file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose
