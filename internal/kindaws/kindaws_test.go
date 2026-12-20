@@ -20,7 +20,13 @@ func TestServicesGoThroughKindComposesKindAWSTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc := filepath.Join(t.TempDir(), "aws.yml")
-		if err := os.WriteFile(svc, []byte("s3:\n  buckets: [b]\n"), 0o600); err != nil {
+		if err := os.WriteFile(
+			svc,
+			[]byte(
+				"s3:\n  buckets: [b]\npodIdentity:\n  - {namespace: app, serviceAccount: api, roleArn: arn:aws:iam::0:role/api}\n",
+			),
+			0o600,
+		); err != nil {
 			t.Fatal(err)
 		}
 		tg := Target{KindCompose: fake, Dir: dir, Dev: dev}
@@ -52,7 +58,10 @@ func TestServicesGoThroughKindComposesKindAWSTarget(t *testing.T) {
 			t.Errorf("kind-compose.yml:\n%s", kc)
 		}
 		if ka := read("kind-aws.yml"); !strings.Contains(ka, "context: ctx") || !strings.Contains(ka, "kubeconfig: /k") ||
-			!strings.Contains(ka, "buckets:") {
+			!strings.Contains(
+				ka,
+				"buckets:",
+			) || !strings.Contains(ka, "namespace: run-1") || strings.Contains(ka, "namespace: app") {
 			t.Errorf("kind-aws.yml does not adopt the run's cluster with the services:\n%s", ka)
 		}
 		if dev != "" && !strings.Contains(read("dev.yml"), "kind-compose/provider/kind-aws: \"/opt/kind-aws\"") {

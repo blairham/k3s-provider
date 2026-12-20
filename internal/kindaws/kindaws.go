@@ -66,7 +66,7 @@ func (t Target) write(kubeconfig, kubeContext, namespace, file string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	services, err := adopting(file, kubeconfig, kubeContext)
+	services, err := adopting(file, kubeconfig, kubeContext, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -93,8 +93,11 @@ func (t Target) write(kubeconfig, kubeContext, namespace, file string) ([]string
 }
 
 // adopting is the services file with the run's cluster as its context:
-// kind-aws then installs into it and creates nothing.
-func adopting(file, kubeconfig, kubeContext string) ([]byte, error) {
+// kind-aws then installs into it and creates nothing. Each podIdentity:
+// entry's namespace becomes the run's, where the manifests' pods run: an
+// entry's namespace is what the file means on EKS, and kind-aws names the
+// entry's static keys and grants after it.
+func adopting(file, kubeconfig, kubeContext, namespace string) ([]byte, error) {
 	b, err := os.ReadFile(filepath.Clean(file))
 	if err != nil {
 		return nil, err
@@ -104,5 +107,12 @@ func adopting(file, kubeconfig, kubeContext string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	m["context"], m["kubeconfig"] = kubeContext, kubeconfig
+	if entries, ok := m["podIdentity"].([]any); ok {
+		for _, e := range entries {
+			if entry, ok := e.(map[string]any); ok {
+				entry["namespace"] = namespace
+			}
+		}
+	}
 	return yaml.Marshal(m)
 }

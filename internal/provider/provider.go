@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
@@ -388,6 +387,20 @@ func (p *Provider) deploy(
 		}
 		maps.Copy(eps, seps)
 	}
+	if o.services != "" && len(w.objs) > 0 {
+		f, sas, rerr := readServicesKeys(o.services)
+		if rerr != nil {
+			return nil, rerr
+		}
+		n, gerr := giveStaticKeys(w.objs, runID, f, sas)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if n > 0 {
+			pr.Step(fmt.Sprintf("static keys from %s for %d workload(s) running as a podIdentity entry's ServiceAccount",
+				iamKeysSecret, n))
+		}
+	}
 	if len(w.objs) > 0 {
 		pr.Step(fmt.Sprintf("applying %d object(s) into namespace %s", len(w.objs), runID))
 		if aerr := kc.Apply(ctx, runID, w.objs); aerr != nil {
@@ -426,9 +439,6 @@ func (p *Provider) installServices(
 	cfg, err := services.ReadConfig(o.services)
 	if err != nil {
 		return nil, err
-	}
-	if left := cfg.NotInstalled(); len(left) > 0 {
-		pr.Step("not installed, kind-aws services has no such stand-ins: " + strings.Join(left, ", "))
 	}
 	ka, err := p.kindAWS(o, runID)
 	if err != nil {
