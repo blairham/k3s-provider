@@ -1,16 +1,16 @@
 plugins:
   ghcr.io/blairham/kind-compose/provider/kind-aws:
-    version: 0.10.0
-    constraint: ~> 0.10
-    digest: sha256:affb96e0152685cf0c1a8ac967513ba84fa127c4dfdac403cc671e62c65983cd
+    version: 0.12.0
+    constraint: ~> 0.12
+    digest: sha256:80f73b525d6b8210daa6246778e15c119e0f586e609c4f79fd420f6fc4bbc63c
     platforms:
-      darwin/amd64: sha256:9d3b2aac2efac6127c7f7b5b7e27e152fbdfcf100228571dd2fa76a0d78542cf
-      darwin/arm64: sha256:cddf03cc15bb1ac85a147c06b2ab5803782cf3b8ac60f7941321efd629bded03
-      linux/amd64: sha256:f37082d44e42b5e4ffea2330b8182927b6986c0d3ec9ec1bb188d3564ce4467a
-      linux/arm64: sha256:816965d7d6d98607ffa83da4a5c12bc9668ffd86b65c1b98beb1d864600bc4e0
+      darwin/amd64: sha256:6b4225a51b44c529466fca63f9b109e4b52ded2d931f605a0f714ec893de29b7
+      darwin/arm64: sha256:87a0d9e3522ccb06cc006693d0a90125a7b2f37cddf05ce5bf9d146486e9b6ef
+      linux/amd64: sha256:ee862351ad23cd2062e43a1016bda8f7c4020e8764bbe414df6e51db1b151cf4
+      linux/arm64: sha256:62960f67f41d751646fc321c71945ca1291ae77ef2a257659b02ec9a2cf94657
     signer:
       issuer: https://token.actions.githubusercontent.com
-      identity: https://github.com/blairham/kind-aws/.github/workflows/publish-plugin.yml@refs/tags/v0.10.0
+      identity: https://github.com/blairham/kind-aws/.github/workflows/publish-plugin.yml@refs/tags/v0.12.0
 platforms:
   - darwin/amd64
   - darwin/arm64
