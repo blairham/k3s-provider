@@ -80,7 +80,7 @@ kept run.
 | `chaos-mesh-version` | another Chaos Mesh chart version (default `2.8.10`) |
 | `prometheus` | install Prometheus: `true` (default) or `false` |
 | `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
-| `services` | a `kind-aws.yml` whose `rds`, `elasticache` and `msk` sections to install |
+| `services` | a `kind-aws.yml` whose `rds`, `elasticache`, `msk` and `s3` sections to install, and whose `podIdentity` entries are IAM users for your manifests' pods |
 | `kind-aws` | a kind-aws binary (v0.10.0 or later) for kind-compose to run as its kind-aws target instead of the pinned release, as a dev override; unset, the release the provider pins |
 
 Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
@@ -90,8 +90,17 @@ service names, are errors.
 replication group (TLS checked against its primary endpoint name, its AUTH token) and `kafka` its first
 MSK cluster at its real broker names, on its most guarded open listener (SASL/SCRAM with the first
 `scramSecrets` user, else TLS, else plaintext), exactly as in kind-compose-provider's local mode. They go
-in before your manifests, so your pods find them by their AWS names. kind-aws's services layer has no
-S3 or Pod Identity here; the run says so when the file declares them.
+in before your manifests, so your pods find them by their AWS names.
+
+**S3 and IAM.** `s3:` gets the run its own S3 (SeaweedFS, buckets addressed by path), and an RDS instance with
+`iamDatabaseAuthenticationEnabled` takes RDS IAM tokens. k3s has no Pod Identity, so each `podIdentity:` entry
+is an IAM user with static keys in the run's `kind-aws-iam` Secret, its grants (`s3: {read, write}`,
+`rds.connect`) as written, and its `namespace:` the run's (what the file means on EKS is not read here). The
+provider hands the keys to your manifests: every container of a pod template that runs as an entry's
+`serviceAccountName`, in the run's namespace, gets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from that
+Secret, and `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL_S3` (with `s3:`) and `AWS_REGION`, each only where the
+container does not set it. The run's STS answers for them as `user/<run id>.<serviceAccount>`. Create the
+ServiceAccount in your manifests.
 
 **Compose projects.** A scenario's own environment files win, then the environment it declares, then
 `file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose

@@ -133,6 +133,14 @@ the manifests its options name or the scenario's compose project, and answers wi
   manifests. On k3s kind-aws writes the AWS names to `coredns-custom`, not the Corefile. The endpoints
   come from the instance (its `kind-aws-services` ConfigMap and `kind-aws-ca` Secret), never re-derived.
   The config and the binary are checked before the cluster starts. Nothing is uninstalled.
+- **Static keys for the manifests** (`internal/provider/statickeys.go`). k3s has no Pod Identity, so kind-aws
+  gives each `podIdentity:` entry static keys in the run's `kind-aws-iam` Secret, named
+  `<namespace>.<serviceAccount>.AWS_*`. `kindaws.adopting` sets every entry's namespace to the run's, and
+  before applying, the provider adds to each container of a pod template running as an entry's
+  `serviceAccountName` (in the run's namespace: `secretKeyRef` reads only the pod's own) the keys from that
+  Secret and the run's STS, S3 and region, each only where the container sets none. Only with `s3:` or an RDS
+  instance with IAM authentication, the cases where kind-aws makes keys. A compose project's services get
+  none yet.
 
 ## Conventions
 

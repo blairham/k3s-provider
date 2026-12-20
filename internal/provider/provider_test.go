@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -479,8 +480,10 @@ func TestServices(t *testing.T) {
 	sandbox(t)
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"aws.yml":  "elasticache: [{primaryEndpoint: master.r.abc.use1.cache.amazonaws.com}]\ns3: {buckets: [b]}\n",
-		"web.yaml": manifest,
+		"aws.yml": "elasticache: [{primaryEndpoint: master.r.abc.use1.cache.amazonaws.com}]\ns3: {buckets: [b]}\n" +
+			"podIdentity: [{namespace: app, serviceAccount: data-sync, roleArn: r}]\n",
+		"web.yaml":  manifest,
+		"sync.yaml": "apiVersion: v1\nkind: Pod\nmetadata: {name: sync}\nspec:\n  serviceAccountName: data-sync\n  containers: [{name: app, image: x}]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -493,7 +496,7 @@ func TestServices(t *testing.T) {
 	p.KindAWS = func(string) KindAWS { return ka }
 	s := &steps{}
 	req := &chaos.ProvisionRequest{
-		RunId: "chaos-s", WorkDir: dir, Options: map[string]string{"services": "aws.yml", "manifest": "web.yaml"},
+		RunId: "chaos-s", WorkDir: dir, Options: map[string]string{"services": "aws.yml", "manifest": "web.yaml,sync.yaml"},
 	}
 	env, err := p.Provision(t.Context(), req, s)
 	if err != nil {
@@ -506,8 +509,19 @@ func TestServices(t *testing.T) {
 	if !reflect.DeepEqual(env.GetEndpoints(), want) {
 		t.Errorf("endpoints %v, want %v", env.GetEndpoints(), want)
 	}
-	if !strings.Contains(strings.Join(s.lines, "\n"), "no such stand-ins: s3") {
-		t.Errorf("nothing says s3 was left out: %q", s.lines)
+	// The pod running as the entry's ServiceAccount was applied with its keys.
+	var sync *unstructured.Unstructured
+	for _, u := range k.applied {
+		if u.GetName() == "sync" {
+			sync = u
+		}
+	}
+	if sync == nil || !strings.Contains(fmt.Sprint(sync.Object), "chaos-s.data-sync.AWS_ACCESS_KEY_ID") {
+		t.Errorf("the data-sync pod was applied without its keys: %v", sync)
+	}
+	// kind-aws installs s3: (0.7.0 and later): nothing says it was left out.
+	if strings.Contains(strings.Join(s.lines, "\n"), "not installed") {
+		t.Errorf("a run says s3 was left out: %q", s.lines)
 	}
 
 	// A failed install fails the Provision; a config that does not parse, or
