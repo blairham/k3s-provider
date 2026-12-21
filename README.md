@@ -108,7 +108,11 @@ ServiceAccount in the run's namespace when it does not exist.
 **Compose projects.** A scenario's own environment files win, then the environment it declares, then
 `file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose
 service is a component, with its selector and workload from what kind-compose deployed; set
-`http-port.<service>` and `ready-path.<service>` for the HTTP primitives. A few things follow from the
+`http-port.<service>` and `ready-path.<service>` for the HTTP primitives. A declared environment's `tls` knob
+makes its component's HTTP primitives use https, and the components it marks `kafka_broker` (`kafka` is
+one by default) become the `kafka` endpoint, each at its Service on port 9092, unless the run's
+services hand over a `kafka` endpoint. Its `readiness_http_path` knob needs kind-compose v0.12.0 or
+later. A few things follow from the
 cluster being a `context:` target to kind-compose:
 
 - Images the project builds are pushed to a registry inside the run's cluster, published on a free port

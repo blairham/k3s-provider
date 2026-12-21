@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/blairham/chaos-lab/pkg/chaos"
@@ -542,6 +543,13 @@ func chaosMeshOptions(version, cacheDir string) chaosmesh.Options {
 
 // describe is the environment chaos-lab gets.
 func describe(name, kubeconfigPath, ns string, eps map[string]string, o options) *sdk.Environment {
+	if _, given := eps["kafka"]; !given && len(o.kafkaBrokers) > 0 {
+		eps = maps.Clone(eps)
+		if eps == nil {
+			eps = map[string]string{}
+		}
+		eps["kafka"] = rigKafka(ns, o.kafkaBrokers)
+	}
 	env := &sdk.Environment{
 		KubeContext: name,
 		Kubeconfig:  kubeconfigPath,
@@ -558,6 +566,7 @@ func describe(name, kubeconfigPath, ns string, eps map[string]string, o options)
 			HttpPort:     c.httpPort,
 			Container:    c.container,
 			ReadyPath:    c.readyPath,
+			HttpTls:      c.httpTLS,
 		}
 	}
 	return env
@@ -626,4 +635,19 @@ func (p *Provider) kindAWS(o options, runID string) (KindAWS, error) {
 		}
 	}
 	return kindaws.Target{KindCompose: o.kindCompose, Dir: p.runPath(runID, kindAWSProject), Dev: dev}, nil
+}
+
+// rigKafkaPort is the port a rig's brokers are bootstrapped at. The rig names
+// no Kafka port, so it is Kafka's own default, which the image a scenario
+// declares listens on unless it is told otherwise.
+const rigKafkaPort = 9092
+
+// rigKafka is the kafka endpoint for a rig's brokers: each one's Service in the
+// run's namespace, which chaos-lab reaches by port-forward.
+func rigKafka(namespace string, brokers []string) string {
+	addrs := make([]string, len(brokers))
+	for i, b := range brokers {
+		addrs[i] = fmt.Sprintf("%s/%s:%d", namespace, b, rigKafkaPort)
+	}
+	return strings.Join(addrs, ",")
 }

@@ -95,7 +95,9 @@ the manifests its options name or the scenario's compose project, and answers wi
   `component.<name>` nor the compose project has, are errors.
 - **Compose projects go through kind-compose's CLI** (`internal/provider/compose.go`), as a `context:`
   target on the run's cluster and namespace. The scenario's environment files win, then its `RigSpec`
-  (rendered by chaos-lab's `sdk/go/rig`), then the `file` option. The project is read with
+  (rendered by chaos-lab's `sdk/go/rig`), then the `file` option. A rig's `tls` knob is its component's
+  `http_tls`, and its brokers (`rig.Component.KafkaBroker`, sorted, since they come from a map) are
+  `endpoints["kafka"]` as `<namespace>/<broker>:9092` when the run's services give none. The project is read with
   `kind-compose config` before the cluster exists, so a bad one is refused early.
 - **Built images go through a registry in the run's cluster**, not `ctr images import`: for a
   `context:` target kind-compose builds, pushes and deploys in one `up`, and refuses a built image with

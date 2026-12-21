@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,7 +110,12 @@ func (p *Provider) compose(
 		if c.readyPath == "" {
 			c.readyPath = d.ReadyPath
 		}
+		c.httpTLS = d.TLS
+		if d.KafkaBroker {
+			o.kafkaBrokers = append(o.kafkaBrokers, name)
+		}
 	}
+	slices.Sort(o.kafkaBrokers)
 	return proj, nil
 }
 
