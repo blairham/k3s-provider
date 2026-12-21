@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/blairham/k3s-provider/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Added
+
+* carry the rig's tls and kafka_broker knobs into the descriptor ([#31](https://github.com/blairham/k3s-provider/issues/31)) ([797ae6b](https://github.com/blairham/k3s-provider/commit/797ae6b9ddfefa0b78dc31b2a809a68623866d0a))
+
 ## [0.4.0](https://github.com/blairham/k3s-provider/compare/v0.3.0...v0.4.0) (2026-12-20)
 
 
