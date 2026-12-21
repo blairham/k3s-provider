@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0](https://github.com/blairham/k3s-provider/compare/v0.3.0...v0.4.0) (2026-12-20)
+
+
+### Added
+
+* a compose project's services get kind-aws's static keys ([#29](https://github.com/blairham/k3s-provider/issues/29)) ([4f76762](https://github.com/blairham/k3s-provider/commit/4f767623e133269ef058aaf850738b4b1e9bf0f9))
+* a run's manifests get kind-aws's static keys for its S3 and IAM ([#27](https://github.com/blairham/k3s-provider/issues/27)) ([622baed](https://github.com/blairham/k3s-provider/commit/622baed73eaee42083280706357db1c3f28ce32c))
+* install a run's services through kind-compose's kind-aws target ([#26](https://github.com/blairham/k3s-provider/issues/26)) ([27f1c73](https://github.com/blairham/k3s-provider/commit/27f1c73a1dc377dcf56dbe51ca6806db633fdce0))
+* run kind-aws 0.10.0 ([#24](https://github.com/blairham/k3s-provider/issues/24)) ([3887dd3](https://github.com/blairham/k3s-provider/commit/3887dd35cbc7f4f7e1944cd8c168e6f69fbce752))
+
 ## [0.3.0](https://github.com/blairham/k3s-provider/compare/v0.2.0...v0.3.0) (2026-12-19)
 
 
