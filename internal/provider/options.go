@@ -37,11 +37,16 @@ type component struct {
 	workloadKind, workloadName string
 	readyPath, container       string
 	httpPort                   int32
+	// httpTLS is the HTTP port serving TLS (a rig's tls knob).
+	httpTLS bool
 }
 
 // options are a run's parsed provider options.
 type options struct {
-	components   map[string]*component
+	components map[string]*component
+	// kafkaBrokers are a rig's Kafka brokers, the kafka endpoint when the
+	// run's services hand over none.
+	kafkaBrokers []string
 	image        string
 	chaosMeshVer string
 	promEndpoint string
