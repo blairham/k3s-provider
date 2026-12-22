@@ -73,15 +73,12 @@ func TestNothingToNothing(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data")) // kind-compose's plugin cache
 
-	// chaos-lab finds the provider as k3s-provider on PATH.
-	bin := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
+	// chaos-lab runs the build under test by its path: it never looks on PATH,
+	// and a bare name would be fetched from the plugin registry instead.
+	provider, err := filepath.Abs(provider)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(provider, filepath.Join(bin, "k3s-provider")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	manifest, err := filepath.Abs(filepath.Join("testdata", "web.yaml"))
 	if err != nil {
@@ -99,20 +96,20 @@ func TestNothingToNothing(t *testing.T) {
 	if err := os.WriteFile(cfg, fmt.Appendf(nil, `default-mode: container
 modes:
   container:
-    provider: k3s
+    provider: %[3]s
     options:
-      manifest: %s
+      manifest: %[1]s
       component.web: app=web
       workload.web: Deployment/web
       http-port.web: "80"
       ready-path.web: /
   built: # /built is only in the image the run builds
-    provider: k3s
+    provider: %[3]s
     options:
-      file: %s
+      file: %[2]s
       http-port.web: "80"
       ready-path.web: /built
-`, manifest, project), 0o600); err != nil {
+`, manifest, project, provider), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
