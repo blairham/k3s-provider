@@ -15,7 +15,7 @@ the manifests its options name or the scenario's compose project, and answers wi
 | | |
 | --- | --- |
 | `make build` | `build/k3s-provider` |
-| `make install` | `go install` it, where chaos-lab finds it on PATH |
+| `make install` | `go install` it, for `chaos-lab dev link` (chaos-lab never looks on PATH) |
 | `make test` | `go test -race ./...` (no docker) |
 | `make e2e` | seven chaos-lab scenario runs in container mode, nothing to nothing (docker and kind-compose on PATH, about ten minutes) |
 | `make docs` | regenerate `docs/cli.md` |

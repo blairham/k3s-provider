@@ -144,8 +144,7 @@ requires:
 and chaos-lab fetches the signed build from `ghcr.io/blairham/chaos-lab/provider/k3s`, verifies it
 and pins it in `chaos-lab.lock` on first use (`chaos-lab init` does it up front). To run a local build
 instead, `chaos-lab dev link chaos-lab/provider/k3s <checkout>`; `make install` puts one in
-`$(go env GOPATH)/bin`, which chaos-lab finds on `PATH` when the project does not require the
-provider.
+`$(go env GOPATH)/bin` to link. chaos-lab never looks for a provider on `PATH`.
 
 Compose projects (a scenario's own environment, or `file`) need kind-compose v0.6.0 or later, and `services`
 v0.7.0 or later (`blairham/tap/kind-compose`). `services` needs no kind-aws install: the provider writes a

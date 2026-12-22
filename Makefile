@@ -14,7 +14,7 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/k3s-provider
 
-# chaos-lab finds providers in its plugin dir or on PATH.
+# chaos-lab never looks on PATH: link the result with `chaos-lab dev link`.
 install:
 	GOBIN=$(INSTALL_DIR) go install $(LDFLAGS) ./cmd/k3s-provider
 	@echo "installed $(INSTALL_DIR)/$(BINARY_NAME)"
