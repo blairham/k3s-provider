@@ -1,137 +1,54 @@
 # k3s-provider
 
+[![CI](https://github.com/blairham/k3s-provider/actions/workflows/ci.yml/badge.svg)](https://github.com/blairham/k3s-provider/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/blairham/k3s-provider/actions/workflows/codeql.yml/badge.svg)](https://github.com/blairham/k3s-provider/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/blairham/k3s-provider/badge)](https://scorecard.dev/viewer/?uri=github.com/blairham/k3s-provider)
+[![Go Reference](https://pkg.go.dev/badge/github.com/blairham/k3s-provider.svg)](https://pkg.go.dev/github.com/blairham/k3s-provider)
+[![Go version](https://img.shields.io/github/go-mod/go-version/blairham/k3s-provider)](go.mod)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A [chaos-lab](https://github.com/blairham/chaos-lab) provider for its `container` run mode:
 Kubernetes in one container. Every run gets its own [k3s](https://k3s.io) cluster in docker, and
 nothing is left afterwards, even when chaos-lab or the provider is killed.
 
+## Why
+
+A chaos scenario needs a cluster it can break. Sharing one means runs that fight over ports and
+namespaces, and a failed run that leaves its wreckage for the next. Here every run gets a fresh
+cluster with Chaos Mesh and Prometheus already in it, and the cluster is gone afterwards: on
+teardown, when the provider is killed (even `kill -9`), and when chaos-lab is.
+
+## What works
+
+| | |
+|---|---|
+| A cluster per run | a pinned `rancher/k3s` in docker on its own network, its context added to your kubeconfig without changing the current one |
+| Faults | a pinned Chaos Mesh (chart 2.8.10) for chaos-lab's hard kill, network, IO and stress faults; `chaos-mesh=false` makes a hard kill a pod delete |
+| Metrics | a pinned Prometheus scraping container CPU and memory, or another one you name |
+| Workloads | Kubernetes manifests (`manifest`), and compose projects through [kind-compose](https://github.com/blairham/kind-compose) (`file`, or the scenario's own), with images built and pushed to a registry inside the run's cluster |
+| AWS stand-ins | [kind-aws](https://github.com/blairham/kind-aws)'s RDS, ElastiCache, MSK and S3 at their AWS names (`services`), with static IAM keys handed to your pods |
+| Cleanup | teardown by label, a sweep of abandoned runs, `-keep`, and `list` and `teardown` on the command line |
+
+Every option is in [the options reference](docs/reference/options.md).
+
+## Quick start
+
 ```sh
-chaos-lab run -s HardKillRecovery --set component=web -provider k3s \
+make build
+chaos-lab run -s HardKillRecovery --set component=web -provider ./build/k3s-provider \
   -provider-opt manifest=e2e/testdata/web.yaml \
   -provider-opt component.web=app=web -provider-opt workload.web=Deployment/web \
   -provider-opt http-port.web=80 -provider-opt ready-path.web=/
+# ...
+#   > kill evidence: 2 restarted in place, 0 replaced
+#   > removed container k3s-provider-chaos-15add32592
+# PASS  HardKillRecovery  web recovered from a hard kill within 1m0s
 ```
 
-or, with a chaos-lab config (`chaos-lab run -s HardKillRecovery --set component=web -mode container`):
+It needs a docker daemon and chaos-lab's `HardKillRecovery` scenario in chaos-lab's plugin dir.
+[Getting started](docs/getting-started.md) walks through it, with the scenario and the full output.
 
-```yaml
-modes:
-  container:
-    provider: k3s
-    options:
-      manifest: e2e/testdata/web.yaml
-      component.web: app=web
-      workload.web: Deployment/web
-      http-port.web: "80"
-      ready-path.web: /
-```
-
-For each run it:
-
-1. starts a pinned `rancher/k3s` in docker on a network of its own, with a fixed IP on it and the
-   API server on a fixed port of `127.0.0.1`, and waits for a Ready node;
-2. adds the run's context, `k3s-provider-<run id>`, to your kubeconfig (`$KUBECONFIG`, else
-   `~/.kube/config`) **without changing the current context**;
-3. installs a pinned [Chaos Mesh](https://chaos-mesh.org) (chart 2.8.10, the same as
-   kind-compose-provider's, pointed at k3s's containerd socket), so chaos-lab's hard kill, network,
-   IO and stress faults work;
-4. applies a pinned Prometheus that scrapes the cluster's container CPU and memory, so scenarios that
-   read container usage run;
-5. creates a namespace named after the run id and, with `services=<kind-aws.yml>`, installs
-   [kind-aws](https://github.com/blairham/kind-aws)'s RDS, ElastiCache and MSK stand-ins into it at the
-   AWS names the file declares;
-6. deploys the environment the scenario brings (its compose files, or the one it declares), or the
-   compose files you name, into that namespace with
-   [kind-compose](https://github.com/blairham/kind-compose), building its images;
-7. server-side applies the manifests you name into it,
-   and waits until its Deployments, StatefulSets and DaemonSets are ready;
-8. hands chaos-lab the context, the namespace, each component's pod selector, and the Prometheus,
-   Redis and Kafka endpoints;
-9. after the run, removes the container with its volumes, the network, the context and the images built
-   for the run.
-
-A cluster does not outlive its run unless you ask:
-
-- **The provider is killed** (even `kill -9`): the cluster stops within seconds and docker removes
-  its container. k3s runs under a small wrapper that stops it when its stdin closes, and the
-  provider holds that stdin for the run's lifetime, so the operating system closes it when the
-  provider exits. The run's network, kubeconfig entry and record are swept by the next run, or by
-  `k3s-provider list` or `teardown`.
-- **chaos-lab is killed**: the provider sees its parent go and tears the run down as chaos-lab
-  would have, then exits.
-- **`chaos-lab -keep`**: the cluster stays up after chaos-lab exits. `k3s-provider list` shows it
-  and `k3s-provider teardown <run id>` removes it.
-
-A sweep removes only runs whose provider process is dead and whose container is gone, and never a
-kept run.
-
-## Options (`-provider-opt key=value`)
-
-| Key | |
-| --- | --- |
-| `manifest` | Kubernetes manifests to apply into the run's namespace (comma-separated paths) |
-| `file` | compose files to deploy with kind-compose (comma-separated paths) |
-| `kind-compose` | the kind-compose binary (default: `kind-compose` on `PATH`; v0.5.0 or later) |
-| `component.<name>` | a component's pod label selector, `key=value[,key=value...]` |
-| `workload.<name>` | its controller, `Deployment/<name>` or `StatefulSet/<name>`, for Scale |
-| `http-port.<name>`, `ready-path.<name>` | what chaos-lab's HTTP primitives use |
-| `container.<name>` | the container for logs and exec |
-| `image` | another k3s image (default: the pinned `rancher/k3s`) |
-| `chaos-mesh` | install Chaos Mesh: `true` (default) or `false` |
-| `chaos-mesh-version` | another Chaos Mesh chart version (default `2.8.10`) |
-| `prometheus` | install Prometheus: `true` (default) or `false` |
-| `prometheus-endpoint` | read another Prometheus instead: `<namespace>/<service>:<port>` or a URL |
-| `services` | a `kind-aws.yml` whose `rds`, `elasticache`, `msk` and `s3` sections to install, and whose `podIdentity` entries are IAM users for your manifests' pods |
-| `kind-aws` | a kind-aws binary (v0.12.0 or later) for kind-compose to run as its kind-aws target instead of the pinned release, as a dev override; unset, the release the provider pins |
-
-Unknown keys, and per-component keys for a component that neither `component.<name>` nor a compose
-service names, are errors.
-
-**AWS stand-ins.** With `services`, chaos-lab's `redis` endpoint is the file's first ElastiCache
-replication group (TLS checked against its primary endpoint name, its AUTH token) and `kafka` its first
-MSK cluster at its real broker names, on its most guarded open listener (SASL/SCRAM with the first
-`scramSecrets` user, else TLS, else plaintext), exactly as in kind-compose-provider's local mode. They go
-in before your manifests, so your pods find them by their AWS names.
-
-**S3 and IAM.** `s3:` gets the run its own S3 (SeaweedFS, buckets addressed by path), and an RDS instance with
-`iamDatabaseAuthenticationEnabled` takes RDS IAM tokens. k3s has no Pod Identity, so each `podIdentity:` entry
-is an IAM user with static keys in the run's `kind-aws-iam` Secret, its grants (`s3: {read, write}`,
-`rds.connect`) as written, and its `namespace:` the run's (what the file means on EKS is not read here). The
-provider hands the keys to your manifests: every container of a pod template that runs as an entry's
-`serviceAccountName`, in the run's namespace, gets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from that
-Secret, and `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL_S3` (with `s3:`) and `AWS_REGION`, each only where the
-container does not set it. A compose project's service gets the same when its
-`x-kind-compose: {serviceAccount: <name>}` is an entry's, through an override the run layers last (its keys by
-`x-kind-compose.secretEnv`, so kind-compose v0.9.0 or later; the service's own `environment` and `secretEnv`
-win). The run's STS answers for them as `user/<run id>.<serviceAccount>`. kind-aws creates each entry's
-ServiceAccount in the run's namespace when it does not exist.
-
-**Compose projects.** A scenario's own environment files win, then the environment it declares, then
-`file`; a scenario that brings its own replaces `manifest` and `component.<name>` too. Every compose
-service is a component, with its selector and workload from what kind-compose deployed; set
-`http-port.<service>` and `ready-path.<service>` for the HTTP primitives. A declared environment's `tls` knob
-makes its component's HTTP primitives use https, and the components it marks `kafka_broker` (`kafka` is
-one by default) become the `kafka` endpoint, each at its Service on port 9092, unless the run's
-services hand over a `kafka` endpoint. Its `readiness_http_path` knob needs kind-compose v0.12.0 or
-later. A few things follow from the
-cluster being a `context:` target to kind-compose:
-
-- Images the project builds are pushed to a registry inside the run's cluster, published on a free port
-  of `127.0.0.1` and started only when there is something to build. A built service whose `image:`
-  names a real registry is refused: kind-compose would push it there.
-- A service that is hard-killed needs `restart: always` (or `unless-stopped`) to come back.
-- Published `ports:` become a LoadBalancer Service inside the cluster and are not forwarded to this
-  machine, so concurrent runs never fight over a port.
-- Bind mounts are refused; use `configs:` or build the files in.
-- A built service with an `image:` of its own leaves that tag in docker, as `docker compose build` does.
-
-With `chaos-mesh=false` a hard kill is a pod delete, which needs a controller.
-
-Chaos Mesh's chart is downloaded once into the provider's own Helm cache
-(`$XDG_CACHE_HOME/k3s-provider/helm`), never your Helm config. Its images are pulled into each
-run's cluster, which is new every time. It adds about 15s to a run and about 200 MiB to the
-cluster's memory (one controller, the daemon and its DNS server).
-
-## Install
+### Install
 
 chaos-lab installs it. Require it in your project's `chaos-lab.yaml`:
 
@@ -146,18 +63,74 @@ and pins it in `chaos-lab.lock` on first use (`chaos-lab init` does it up front)
 instead, `chaos-lab dev link chaos-lab/provider/k3s <checkout>`; `make install` puts one in
 `$(go env GOPATH)/bin` to link. chaos-lab never looks for a provider on `PATH`.
 
+Then a mode in your config runs it, so `chaos-lab run -s HardKillRecovery --set component=web -mode container`
+is enough:
+
+```yaml
+modes:
+  container:
+    provider: k3s
+    options:
+      manifest: e2e/testdata/web.yaml
+      component.web: app=web
+      workload.web: Deployment/web
+      http-port.web: "80"
+      ready-path.web: /
+```
+
 Compose projects (a scenario's own environment, or `file`) need kind-compose v0.6.0 or later, and `services`
-v0.7.0 or later (`blairham/tap/kind-compose`). `services` needs no kind-aws install: the provider writes a
-kind-compose project whose one target is kind-aws's target provider, adopting the run's cluster by its
-context, and kind-compose fetches the signed kind-aws plugin this provider's release pins
-(`internal/kindaws/pin/kind-compose.lock`), verifies it, and has it install the services.
+v0.7.0 or later (`blairham/tap/kind-compose`). `services` needs no kind-aws install: kind-compose fetches the
+signed kind-aws plugin this provider's release pins.
 
-It needs a docker daemon: the one `DOCKER_HOST` names,
-else the docker CLI's current context (colima, OrbStack, Rancher Desktop, Docker Desktop). Releases
-are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`, `version`) is in
-[docs/cli.md](docs/cli.md).
+## How it runs
 
-## Test
+chaos-lab starts the binary as a plugin and calls Provision and Teardown. For each run the provider
+starts k3s in docker on a network of its own, adds the run's context `k3s-provider-<run id>` to your
+kubeconfig, installs Chaos Mesh and Prometheus, creates a namespace named after the run id, installs
+the AWS stand-ins, deploys the compose project and applies the manifests, waits for them to be ready,
+and hands chaos-lab the context, namespace, component selectors and endpoints. Teardown removes the
+container with its volumes, the network, the context and the images built for the run.
+
+A cluster does not outlive its run unless you ask:
+
+- **The provider is killed** (even `kill -9`): k3s runs under a wrapper that stops it when its stdin
+  closes, and the provider holds that stdin, so the cluster stops within seconds and docker removes
+  it. The rest is swept by the next run, or by `k3s-provider list` or `teardown`.
+- **chaos-lab is killed**: the provider sees its parent go and tears the run down, then exits.
+- **`chaos-lab -keep`**: the cluster stays up. `k3s-provider list` shows it and
+  `k3s-provider teardown <run id>` removes it.
+
+The docker daemon is the one `DOCKER_HOST` names, else the docker CLI's current context (colima,
+OrbStack, Rancher Desktop, Docker Desktop). [A run, from nothing back to nothing](docs/architecture/run-lifecycle.md)
+has every step.
+
+## Documentation
+
+| | |
+|---|---|
+| [Getting started](docs/getting-started.md) | the quick start above, step by step |
+| [Provider options](docs/reference/options.md) | every option, compose projects, AWS stand-ins, S3 and IAM, Chaos Mesh |
+| [Command reference](docs/cli.md) | `list`, `teardown` and `version` |
+| [A run, from nothing back to nothing](docs/architecture/run-lifecycle.md) | each step of a run, and what happens when something is killed |
+| [Design decisions](AGENTS.md#design-decisions) | why it is built this way |
+
+### Known gaps
+
+- The cluster is one node, with one Chaos Mesh controller replica.
+- k3s has no Pod Identity: `podIdentity:` entries become IAM users with static keys, not the EKS
+  mechanism, and what the file means on EKS is not read.
+- In compose projects, published `ports:` are not forwarded to this machine, bind mounts are refused,
+  and a built service whose `image:` names a real registry is refused.
+- Chaos Mesh's images are pulled into every run's cluster, which is new each time: about 15s and
+  200 MiB per run.
+- `make e2e` runs in CI on amd64 only.
+
+## Tests
+
+```sh
+make test   # go test -race ./..., no docker
+make e2e    # seven chaos-lab runs in container mode, nothing to nothing
+```
 
 `make test` needs no docker. With kind-compose on `PATH`, `make e2e` runs chaos-lab's `HardKillRecovery` twice,
 `CPUStressStaysReady`, `RedisRoundTrip`, `KafkaRoundTrip`, `DeclaredEnvironmentRecovery`, and
@@ -165,3 +138,20 @@ are signed; see [SECURITY.md](SECURITY.md). The command line (`list`, `teardown`
 its pods were replaced rather than restarted in place (the kill did not go through Chaos Mesh), or
 if it left anything behind: a container or network carrying its run id, a new dangling volume, a
 kubeconfig entry, a changed current context, or provider state.
+
+## Contributing
+
+Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first. Contributions require a
+signed [CLA](CLA.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Report vulnerabilities privately, never in a public issue; see [SECURITY.md](SECURITY.md), which also
+lists what the provider can do on your machine (one privileged container per run, one kubeconfig
+context).
+
+Releases are signed with cosign; see [Verifying a release](SECURITY.md#verifying-a-release).
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
